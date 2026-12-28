@@ -20,12 +20,44 @@ pub struct Session {
 ///   original `minimize` binding back, even when ydotool fails.
 pub fn minimize_script(s: Session) -> str {
     if s.kind == "x11" && s.tools.contains("xdotool") { return "xdotool getactivewindow windowminimize" }
+    gnome_key_script(s, "minimize", "<Super>h", "125:1 35:1 35:0 125:0")
+}
+
+/// GNOME on Wayland: bind `action` to `accel` for a moment, press it with ydotool (`keys`), then
+/// put the user's own binding back, even when ydotool fails.
+fn gnome_key_script(s: Session, action: str, accel: str, keys: str) -> str {
     let gnome = s.desktop.contains("GNOME")
     if s.kind == "wayland" && gnome && s.tools.contains("ydotool") && s.tools.contains("gsettings") && s.ydotool_socket != "" {
         let schema = "org.gnome.desktop.wm.keybindings"
-        return "orig=$$(gsettings get $schema minimize) || exit 1; trap 'gsettings set $schema minimize \"$$orig\"' EXIT; gsettings set $schema minimize \"['<Super>h']\" || exit 1; sleep 0.3; YDOTOOL_SOCKET=${s.ydotool_socket} ydotool key 125:1 35:1 35:0 125:0; sleep 0.2"
+        return "orig=$$(gsettings get $schema $action) || exit 1; trap 'gsettings set $schema $action \"$$orig\"' EXIT; gsettings set $schema $action \"['$accel']\" || exit 1; sleep 0.3; YDOTOOL_SOCKET=${s.ydotool_socket} ydotool key $keys; sleep 0.2"
     }
     ""
+}
+
+pub const MAXIMIZE_UNSUPPORTED: str = "maximize unavailable here: use the title bar, Alt+F10 or F11 (full screen)"
+
+/// The shell script that toggles maximize on the focused window, or `""`.
+pub fn maximize_script(s: Session) -> str {
+    if s.kind == "x11" && s.tools.contains("wmctrl") { return "wmctrl -r :ACTIVE: -b toggle,maximized_vert,maximized_horz" }
+    gnome_key_script(s, "toggle-maximized", "<Super>F10", "125:1 68:1 68:0 125:0")
+}
+
+pub fn maximize_window() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let script = maximize_script(detect_session())
+    if script == "" { return MAXIMIZE_UNSUPPORTED }
+    try {
+        let _ = std.sys.Process.run(std.sys.argv_command(["sh", "-c", script]))?
+        ""
+    } catch {
+        std.sys.Nonzero { .. } => "maximize failed: the helper command exited with an error",
+        std.sys.IoError { .. } => "maximize failed: could not run sh",
+    }
+}
+
+/// The display protocol this process really uses: Blood picks Wayland when `WAYLAND_DISPLAY` is
+/// set, else X11; `XDG_SESSION_TYPE` alone says `wayland` even for an XWayland restart.
+pub fn session_kind(wayland: str, display: str, session_type: str) -> str {
+    if wayland != "" { "wayland" } else if display != "" { "x11" } else { session_type.clone() }
 }
 
 /// First existing ydotoold socket: `$YDOTOOL_SOCKET`, `$XDG_RUNTIME_DIR/.ydotool_socket`,
@@ -46,9 +78,9 @@ fn find_ydotool_socket() -> str needs { std.sys.Fs, std.sys.Env } {
 pub fn detect_session() -> Session needs { std.sys.Fs, std.sys.Env } {
     let path = std.sys.Env.var("PATH") ?? ""
     let tools: Vec<str> = []
-    for t in ["xdotool", "ydotool", "gsettings"] { if on_path(t, path) { tools.push(t.clone()) } }
+    for t in ["xdotool", "ydotool", "gsettings", "wmctrl"] { if on_path(t, path) { tools.push(t.clone()) } }
     Session {
-        kind: std.sys.Env.var("XDG_SESSION_TYPE") ?? "",
+        kind: session_kind(std.sys.Env.var("WAYLAND_DISPLAY") ?? "", std.sys.Env.var("DISPLAY") ?? "", std.sys.Env.var("XDG_SESSION_TYPE") ?? ""),
         desktop: std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "",
         tools,
         ydotool_socket: find_ydotool_socket(),

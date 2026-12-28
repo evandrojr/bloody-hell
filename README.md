@@ -42,7 +42,8 @@ Por baixo, tudo vira chamadas ao `orca` (`orca bot set`, `orca agent launch`, `o
 - `orca` (CLI do Orca) no `PATH`, ou indicado por variável de ambiente.
 - Opcionais:
   - `wl-copy`, `xclip` ou `xsel`: botões de copiar.
-  - `ydotool` com `ydotoold` rodando e `gsettings`: botão Minimizar no GNOME/Wayland (no X11 usa `xdotool`).
+  - `ydotool` com `ydotoold` rodando e `gsettings`: Minimizar/Maximizar no GNOME/Wayland (no X11 usam
+    `xdotool` e `wmctrl`).
   - `kiro-cli`: lista de modelos do kiro.
   - `python3`: só para o orca falso dos testes e2e.
 
@@ -114,6 +115,16 @@ O lançador roda `bin/bloody-hell-gui` se ele existir, senão `blood run` dentro
 
 ### Janela e Apply
 
+- **Redimensionar no GNOME/Wayland:** o backend Wayland do Blood pede decorações ao compositor
+  (`xdg-decoration`, server-side) e não desenha moldura própria nem chama `xdg_toplevel.resize`. O GNOME
+  (mutter) não oferece `xdg-decoration`, então nessa combinação a janela fica sem barra de título e sem bordas
+  arrastáveis. Por isso, no GNOME com Wayland, a GUI se reinicia sozinha em X11 (XWayland): aí o mutter
+  desenha a moldura normal (minimizar, maximizar, fechar, bordas e cantos arrastáveis, duplo clique no título)
+  e respeita o tamanho mínimo. `BLOODY_HELL_BACKEND=wayland` mantém Wayland (sem moldura: use Alt+F10 para
+  maximizar e Alt+F8 + setas para redimensionar pelo teclado); `BLOODY_HELL_BACKEND=x11` força X11 em
+  qualquer desktop.
+- Botão **Maximize** (e Ctrl+M) alterna maximizar: `wmctrl` no X11, ou o atalho do GNOME via `ydotool` no
+  Wayland. **F11** alterna tela cheia.
 - A janela pode ser redimensionada e maximizada; o mínimo é 1100x720. As colunas de agente e provedor e os
   painéis de grupos e de saída crescem com a janela; bots, projetos e modelos ocupam o resto. Nomes longos
   demais para a coluna terminam em `...`; a linha abaixo das colunas mostra o texto completo do item sob o
@@ -131,6 +142,8 @@ O lançador roda `bin/bloody-hell-gui` se ele existir, senão `blood run` dentro
 | ← / → | painel anterior / próximo |
 | Tab / Shift+Tab | próximo / anterior painel (circular), incluindo as caixas de texto |
 | Enter | marca/desmarca, escolhe ou aciona o item sob o cursor; numa caixa de texto, vai para a lista seguinte |
+| Ctrl+M | maximizar / restaurar |
+| F11 | tela cheia |
 | Ctrl+C | copia a saída (quando nenhuma caixa de texto tem seleção) |
 
 O painel com foco tem `[*]` no título. A linha de ações também é navegável: Dry-run, Preview, Apply, Reload,
@@ -202,6 +215,7 @@ bloody-hell launch --project web --prompt 'rode os testes' --dry-run
 | `XDG_CONFIG_HOME` | base do arquivo de grupos |
 | `XDG_STATE_HOME` | base do log |
 | `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP` | escolhem como minimizar (X11 + xdotool, ou GNOME/Wayland + ydotool) |
+| `BLOODY_HELL_BACKEND` | `wayland` ou `x11`; vazio = X11 no GNOME com Wayland (para ter moldura redimensionável) |
 | `BLOODY_HELL_WINDOW` | tamanho inicial da janela da GUI, `LxA` em pontos |
 | `YDOTOOL_SOCKET` | socket do `ydotoold`, se não estiver num local padrão |
 

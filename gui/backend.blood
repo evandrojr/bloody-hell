@@ -1,0 +1,57 @@
+namespace bloody_hell_gui
+
+/// Whether to restart the GUI on X11 (XWayland). Blood's Wayland backend asks the compositor for
+/// server-side decorations (xdg-decoration) and has no client-side frame, no border hit areas and
+/// no `xdg_toplevel.resize`/`move` calls. GNOME (mutter) does not offer xdg-decoration, so there
+/// the window has no title bar and its edges cannot be dragged. On X11 mutter frames the window
+/// (title bar with minimize/maximize/close, resizable borders) and honours the minimum size.
+///
+/// `backend` is `$BLOODY_HELL_BACKEND`: `wayland` keeps Wayland, `x11` always prefers X11, empty
+/// means "X11 on GNOME Wayland". `reexec` is set in the restarted child so it never loops.
+pub fn wants_x11(wayland: str, display: str, desktop: str, backend: str, reexec: str) -> bool {
+    if reexec != "" || wayland == "" || display == "" { return false }
+    if backend == "wayland" { return false }
+    if backend == "x11" { return true }
+    desktop.contains("GNOME")
+}
+
+/// The child's environment: ours without `WAYLAND_DISPLAY`, plus `BLOODY_HELL_REEXEC=1`.
+pub fn x11_env(vars: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for kv in vars {
+        if kv.0 == "WAYLAND_DISPLAY" || kv.0 == "BLOODY_HELL_REEXEC" { continue }
+        out.push("${kv.0}=${kv.1}")
+    }
+    out.push("BLOODY_HELL_REEXEC=1")
+    out
+}
+
+fn env_or(n: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(n) ?? ""
+}
+
+/// Restarts this program on X11 when `wants_x11` says so and returns its exit status; `.None`
+/// means "carry on here" (not needed, or the restart could not start).
+pub fn maybe_reexec_x11(args: Vec<str>) -> Option<u8> needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if !wants_x11(env_or("WAYLAND_DISPLAY"), env_or("DISPLAY"), env_or("XDG_CURRENT_DESKTOP"), env_or("BLOODY_HELL_BACKEND"), env_or("BLOODY_HELL_REEXEC")) { return .None }
+    let me = try { std.sys.Process.self_path()? } catch {
+        std.sys.IoError { .. } => {
+            bloody_hell.log_line("WARN", "gui: cannot find my own program file; staying on Wayland (no window frame on GNOME)")
+            return .None
+        }
+    }
+    let argv: Vec<str> = [me.clone()]
+    for a in args { argv.push(a.clone()) }
+    let cmd = std.sys.argv_command(argv)
+    cmd.env = .Some(x11_env(std.sys.Env.vars()))
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    bloody_hell.log_line("INFO", "gui: GNOME on Wayland has no window frame for this app; restarting on X11 (XWayland) so it can be resized (set BLOODY_HELL_BACKEND=wayland to keep Wayland)")
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        .Some(0)
+    } catch {
+        std.sys.Nonzero { output } => .Some(match output.status { std.sys.Exit.Code { code } => code, _ => 1 }),
+        std.sys.IoError { .. } => .None,
+    }
+}

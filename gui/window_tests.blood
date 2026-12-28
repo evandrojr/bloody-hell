@@ -28,3 +28,29 @@ test "minimize_window reports the limit on an empty environment" {
         }
     }
 }
+
+test "maximize uses wmctrl on X11 and the GNOME binding trick on Wayland" {
+    assert maximize_script(session("x11", "GNOME", ["wmctrl"], "")) == "wmctrl -r :ACTIVE: -b toggle,maximized_vert,maximized_horz"
+    assert maximize_script(session("x11", "GNOME", [], "")) == ""
+    let w = maximize_script(session("wayland", "ubuntu:GNOME", ["ydotool", "gsettings"], "/s"))
+    assert w.contains("toggle-maximized") && w.contains("125:1 68:1 68:0 125:0") && w.contains("trap")
+    assert minimize_script(session("wayland", "ubuntu:GNOME", ["ydotool", "gsettings"], "/s")).contains("minimize")
+}
+
+test "session_kind follows the display the process really uses" {
+    assert session_kind("wayland-0", ":0", "wayland") == "wayland"
+    assert session_kind("", ":0", "wayland") == "x11"
+    assert session_kind("", "", "tty") == "tty"
+}
+
+test "GNOME on Wayland restarts on X11 unless told otherwise, and never loops" {
+    assert wants_x11("wayland-0", ":0", "ubuntu:GNOME", "", "")
+    assert !wants_x11("wayland-0", ":0", "ubuntu:GNOME", "wayland", "")
+    assert !wants_x11("wayland-0", ":0", "ubuntu:GNOME", "", "1")
+    assert !wants_x11("wayland-0", "", "ubuntu:GNOME", "", "")
+    assert !wants_x11("", ":0", "ubuntu:GNOME", "", "")
+    assert !wants_x11("wayland-0", ":0", "KDE", "", "")
+    assert wants_x11("wayland-0", ":0", "KDE", "x11", "")
+    let env = x11_env([("WAYLAND_DISPLAY", "wayland-0"), ("HOME", "/h"), ("BLOODY_HELL_REEXEC", "0")])
+    assert env.len() == 2 && env[0] == "HOME=/h" && env[1] == "BLOODY_HELL_REEXEC=1"
+}

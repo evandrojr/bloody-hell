@@ -18,6 +18,8 @@ pub enum Msg {
     Reload,
     CopyError,
     Minimize,
+    Maximize,
+    Fullscreen,
     Close,
     BotFilter { change: ui.FieldChange },
     ProjectFilter { change: ui.FieldChange },
@@ -232,6 +234,8 @@ fn bind_nav(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Nav { key: NavKey.Enter })
     // Ctrl+C copies the command output unless a text box has a selection (it then copies that).
     v.key(ui.KeyIn.Char { ch: 99 }, ui.Mods { cmd: true }, Msg.CopyOutput)
+    v.key(ui.KeyIn.F { n: 11 }, ui.Mods {}, Msg.Fullscreen)
+    v.key(ui.KeyIn.Char { ch: 109 }, ui.Mods { cmd: true }, Msg.Maximize)
 }
 
 fn group_row(mut v: ui.View<Msg>, s: Gui, g: bloody_hell.Group, k: u64, panel: u64, bots: bool, theme: ui.tokens.Theme) {
@@ -256,6 +260,7 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
             ui.kit.section_heading(mut v, "title", "bloody-hell: batch model and provider selection for Orca", theme)
             ui.kit.badge(mut v, "mode", mode_label(s.dry, is_fixture_source(s.source)), if is_real(s.dry, is_fixture_source(s.source)) { ui.kit.BadgeTone.Danger } else { ui.kit.BadgeTone.Ok }, theme)
             ui.kit.button(mut v, "minimize", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 6, "Minimize"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, theme, Msg.Minimize)
+            ui.kit.button(mut v, "maximize", "Maximize", ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, theme, Msg.Maximize)
             ui.kit.button(mut v, "close", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 7, "Close"), ui.kit.ButtonStyle { size: .Sm, kind: .Danger }, theme, Msg.Close)
         }
         ui.kit.field(mut v, "filter", mark_heading(fp, PANEL_FILTER, "Filter providers and models (type to narrow the lists)"), s.filter, theme, { move c => Msg.Filter { change: c } })
@@ -380,6 +385,7 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
+        if maybe_reexec_x11(std.os.args()) is .Some(code) { return code }
         let parsed = try { bloody_hell.parse_args(std.os.args())? } catch { e => { std.sys.Stdio.eprintln("error: ${e.message}"); return e.exit } }
         let dir = bloody_hell.opt(parsed, "fixtures")
         let source = if dir == "" { bloody_hell.Source.Live } else { bloody_hell.Source.Fixture { dir: dir.clone() } }
@@ -533,6 +539,8 @@ fn msg_name(msg: Msg) -> str {
         Msg.Apply => "apply",
         Msg.Reload => "reload",
         Msg.Minimize => "minimize",
+        Msg.Maximize => "maximize",
+        Msg.Fullscreen => "fullscreen",
         Msg.Close => "close",
         Msg.CopyError => "copy error",
         Msg.CopyOutput => "copy output",
@@ -598,6 +606,8 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         },
         Msg.Reload => { if !s.job.active { reload(mut s) } },
         Msg.Minimize => s.notice = minimize_window(),
+        Msg.Maximize => s.notice = maximize_window(),
+        Msg.Fullscreen => cmds.fullscreen(),
         Msg.Close => cmds.quit(),
         Msg.CopyError => s.notice = copy_text(error_text(s.log)),
         Msg.CopyOutput => s.notice = copy_text(output_text(s.log)),
