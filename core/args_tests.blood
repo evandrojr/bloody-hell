@@ -1,0 +1,21 @@
+namespace bloody_hell
+
+test "parse_args handles words, options and flags" {
+    let a = parse_args(["set", "bots", "--bot", "A,B", "--bot=C", "--model", "x/y", "--dry-run", "--json"])?
+    assert a.words.len() == 2
+    assert a.words[1] == "bots"
+    let names = opt_list(a, "bot")
+    assert names.len() == 3
+    assert names[2] == "C"
+    assert opt(a, "model") == "x/y"
+    assert flag(a, "dry-run")
+    assert flag(a, "json")
+    assert !flag(a, "all")
+}
+
+test "parse_args rejects unknown options and missing values" {
+    let r1 = try { parse_args(["--nope"])? }
+    assert r1 is .Err(e) && e.exit == EXIT_USAGE
+    let r2 = try { parse_args(["--model"])? }
+    assert r2 is .Err(e2) && e2.exit == EXIT_USAGE
+}

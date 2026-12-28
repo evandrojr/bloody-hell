@@ -1,0 +1,95 @@
+namespace bloody_hell
+
+@derive(std.Json)
+pub struct BotsOut { ok: bool, command: str, count: u64, bots: Vec<Bot>, warnings: Vec<str> }
+
+@derive(std.Json)
+pub struct ProjectsOut { ok: bool, command: str, count: u64, projects: Vec<Project>, warnings: Vec<str> }
+
+@derive(std.Json)
+pub struct AgentsOut { ok: bool, command: str, count: u64, agents: Vec<Agent>, warnings: Vec<str> }
+
+@derive(std.Json)
+pub struct ModelsOut { ok: bool, command: str, count: u64, models: Vec<ModelInfo>, warnings: Vec<str> }
+
+@derive(std.Json)
+pub struct ProvidersOut { ok: bool, command: str, count: u64, providers: Vec<Provider>, warnings: Vec<str> }
+
+/// `set` and `launch`: the plan and whether it was applied.
+@derive(std.Json)
+pub struct PlanOut {
+    ok: bool,
+    command: str,
+    dry_run: bool,
+    failed: u64,
+    actions: Vec<Action>,
+    warnings: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct ErrorOut { ok: bool, error: AppError }
+
+fn pad(s: str, n: u64) -> str {
+    let w = s.str_width()
+    if w >= n { "$s " } else { "$s${std.text.repeat(" ", n - w)}" }
+}
+
+pub fn text_bots(bots: Vec<Bot>) -> str {
+    let out = ""
+    out.push(pad("NAME", 16)); out.push(pad("AGENT", 12)); out.push(pad("MODEL", 36)); out.push("PAUSED\n")
+    for b in bots {
+        let m = if b.model == "" { "-" } else { b.model.clone() }
+        out.push(pad(b.name, 16)); out.push(pad(b.agent, 12)); out.push(pad(m, 36))
+        out.push(if b.paused { "yes\n" } else { "no\n" })
+    }
+    out
+}
+
+pub fn text_projects(ps: Vec<Project>) -> str {
+    let out = ""
+    out.push(pad("NAME", 24)); out.push(pad("AGENT", 12)); out.push(pad("MODEL", 32)); out.push("PATH\n")
+    for p in ps {
+        let m = if p.model == "" { "-" } else { p.model.clone() }
+        let a = if p.agent == "" { "-" } else { p.agent.clone() }
+        out.push(pad(p.name, 24)); out.push(pad(a, 12)); out.push(pad(m, 32)); out.push("${p.path}\n")
+    }
+    out
+}
+
+pub fn text_agents(agents: Vec<Agent>) -> str {
+    let out = ""
+    out.push(pad("ID", 14)); out.push(pad("NAME", 16)); out.push(pad("DEFAULT", 9)); out.push("MODELS\n")
+    for a in agents {
+        out.push(pad(a.id, 14)); out.push(pad(a.name, 16))
+        out.push(pad(if a.is_default { "yes" } else { "" }, 9))
+        out.push(if a.has_models { "listed\n" } else { "not listed\n" })
+    }
+    out
+}
+
+pub fn text_models(ms: Vec<ModelInfo>) -> str {
+    let out = ""
+    out.push(pad("AGENT", 12)); out.push(pad("PROVIDER", 24)); out.push("MODEL\n")
+    for m in ms { out.push(pad(m.agent, 12)); out.push(pad(m.provider, 24)); out.push("${m.id}\n") }
+    out
+}
+
+pub fn text_providers(ps: Vec<Provider>) -> str {
+    let out = ""
+    out.push(pad("PROVIDER", 28)); out.push("MODELS\n")
+    for p in ps { out.push(pad(p.name, 28)); out.push("${p.models}\n") }
+    out
+}
+
+pub fn text_plan(p: PlanOut) -> str {
+    let out = ""
+    let verb = if p.dry_run { "DRY-RUN" } else { "APPLY" }
+    out.push("$verb ${p.command}\n")
+    for a in p.actions {
+        let m = if a.model == "" { "-" } else { a.model.clone() }
+        out.push("  [${a.status}] ${a.kind} ${a.name}: agent=${a.agent} model=$m effort=${a.effort}\n")
+        if a.command.len() > 0 { out.push("      ${std.text.join(a.command, " ")}\n") }
+        if a.message != "" { out.push("      ${a.message}\n") }
+    }
+    out
+}

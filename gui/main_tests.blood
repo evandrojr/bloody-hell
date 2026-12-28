@@ -1,0 +1,61 @@
+namespace bloody_hell_gui
+
+fn fixture_gui() -> Gui needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { bloody_hell.AppError } {
+    let src = bloody_hell.Source.Fixture { dir: "core/fixtures" }
+    let cat = bloody_hell.load_catalog(src, bloody_hell.State { prefs: [] })?
+    Gui {
+        bots: flags(cat.bots.len()), projects: flags(cat.projects.len()),
+        cat, source: src, state_path: "/nonexistent/bh-state.json", agent: 0, provider: 0, model: 0,
+        dry: true, effort: "", log: [],
+    }
+}
+
+test "provider filter narrows the model list" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        assert visible_models(g).len() == 4
+        g.provider = 1
+        assert visible_models(g).len() == 2
+        assert visible_models(g)[0].provider == "alibaba"
+    }
+}
+
+test "selection builds one request per kind" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        assert build_requests(g).len() == 0
+        g.bots[0] = true
+        g.bots[2] = true
+        g.projects[1] = true
+        g.provider = 1
+        g.model = 1
+        let reqs = build_requests(g)
+        assert reqs.len() == 2
+        assert reqs[0].names.len() == 2
+        assert reqs[0].model == "alibaba/glm-5.1"
+        assert reqs[1].kind == "project"
+    }
+}
+
+test "preview logs the plan and changes nothing" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.bots[0] = true
+        g.model = 1
+        run_plan(mut g, true)
+        assert g.log.len() > 1
+        assert g.log[0].contains("DRY-RUN")
+        assert !std.sys.Fs.exists("/nonexistent/bh-state.json")?
+    }
+}
+
+test "fixtures refuse a real apply" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.bots[0] = true
+        g.model = 1
+        g.dry = false
+        run_plan(mut g, true)
+        assert g.log[0].contains("read-only")
+    }
+}

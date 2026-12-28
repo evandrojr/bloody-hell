@@ -1,0 +1,5 @@
+{"ok":true,"result":{"projects":[
+{"id":"github:acme/web","displayName":"web","kind":"git","sourceRepoIds":["repo-1"]},
+{"id":"git:acme/api","displayName":"api","kind":"git","sourceRepoIds":["repo-2"]},
+{"id":"folder:docs","displayName":"docs","kind":"folder"}
+]}}

@@ -1,0 +1,118 @@
+namespace bloody_hell
+
+/// An Orca bot as `orca bot list` reports it. `model` and `effort` come from this tool's own
+/// state file (Orca's CLI cannot read a bot's saved model); they are empty until set here.
+@derive(std.Json, Eq, Show)
+pub struct Bot {
+    id: str,
+    name: str,
+    agent: str,
+    model: str,
+    effort: str,
+    paused: bool,
+    specialty: str,
+}
+
+/// An Orca project (a repo registered in Orca) with the first checkout path known for it.
+@derive(std.Json, Eq, Show)
+pub struct Project {
+    id: str,
+    name: str,
+    repo_id: str,
+    path: str,
+    agent: str,
+    model: str,
+    effort: str,
+}
+
+/// An agent CLI Orca can launch (`orca agent installed`).
+@derive(std.Json, Eq, Show)
+pub struct Agent {
+    id: str,
+    name: str,
+    is_default: bool,
+    has_models: bool,
+}
+
+/// One model an agent can launch with. `provider` is the part of `id` before the first `/`.
+@derive(std.Json, Eq, Show)
+pub struct ModelInfo {
+    agent: str,
+    id: str,
+    provider: str,
+    label: str,
+    is_default: bool,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Provider {
+    name: str,
+    models: u64,
+}
+
+pub struct Catalog {
+    bots: Vec<Bot>,
+    projects: Vec<Project>,
+    agents: Vec<Agent>,
+    models: Vec<ModelInfo>,
+    warnings: Vec<str>,
+}
+
+/// A failure with a stable `code`, a human `message` and the process exit status it maps to.
+@derive(std.Json, Eq, Show)
+pub struct AppError {
+    code: str,
+    message: str,
+    exit: u8,
+}
+
+pub const EXIT_OK: u8 = 0
+pub const EXIT_FAILED: u8 = 1
+pub const EXIT_USAGE: u8 = 2
+pub const EXIT_NOT_FOUND: u8 = 3
+pub const EXIT_PARTIAL: u8 = 4
+
+pub fn AppError.usage(message: str) -> AppError {
+    AppError { code: "usage", message: message.clone(), exit: EXIT_USAGE }
+}
+
+pub fn AppError.not_found(code: str, message: str) -> AppError {
+    AppError { code: code.clone(), message: message.clone(), exit: EXIT_NOT_FOUND }
+}
+
+pub fn AppError.failed(code: str, message: str) -> AppError {
+    AppError { code: code.clone(), message: message.clone(), exit: EXIT_FAILED }
+}
+
+/// The provider part of a model id: `alibaba/glm-5.1` -> `alibaba`; `""` without a `/`.
+pub fn provider_of(model: str) -> str {
+    let at = model.find("/") ?? std.u64.MAX
+    if at == std.u64.MAX { "" } else { model[0..at].clone() }
+}
+
+pub fn Catalog.empty() -> Catalog {
+    Catalog { bots: [], projects: [], agents: [], models: [], warnings: [] }
+}
+
+/// Distinct providers across `models` (optionally only those of `agent`), in first-seen order.
+pub fn providers(models: Vec<ModelInfo>, agent: str) -> Vec<Provider> {
+    let out: Vec<Provider> = []
+    for m in models {
+        if agent != "" && m.agent != agent { continue }
+        let at = find_provider(out, m.provider)
+        if at == std.u64.MAX {
+            out.push(Provider { name: m.provider.clone(), models: 1 })
+        } else {
+            out[at].models += 1
+        }
+    }
+    out
+}
+
+fn find_provider(ps: Vec<Provider>, name: str) -> u64 {
+    loop (i: u64 = 0) {
+        if i >= ps.len() { break std.u64.MAX }
+        if ps[i].name == name { break i }
+        continue(i + 1)
+    }
+}

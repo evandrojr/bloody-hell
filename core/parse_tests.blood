@@ -1,0 +1,30 @@
+namespace bloody_hell
+
+test "parse_bots reads orca bot list" {
+    let bots = parse_bots(r#"{"ok":true,"result":{"bots":[{"id":"b1","name":"Kirito","agent":"hermes","paused":false,"specialty":"x","chats":{"count":1}},{"id":"b2","name":"Eva","agent":"opencode2","paused":true,"specialty":"y"}]}}"#)?
+    assert bots.len() == 2
+    assert bots[0].name == "Kirito"
+    assert bots[1].agent == "opencode2"
+    assert bots[1].paused
+}
+
+test "parse_projects takes first source repo" {
+    let ps = parse_projects(r#"{"result":{"projects":[{"id":"git:x","displayName":"x","sourceRepoIds":["r1","r2"]},{"id":"git:y","displayName":"y"}]}}"#)?
+    assert ps.len() == 2
+    assert ps[0].repo_id == "r1"
+    assert ps[1].repo_id == ""
+}
+
+test "parse_models flattens groups and skips errors" {
+    let ms = parse_models(r#"{"result":[{"agent":"opencode","models":[{"id":"alibaba/glm","label":"GLM","isDefault":true}]},{"agent":"omp","models":[],"error":"none"},{"agent":"kiro","error":"unsupported"}]}"#)?
+    assert ms.len() == 1
+    assert ms[0].provider == "alibaba"
+    assert ms[0].is_default
+}
+
+test "parse_repos and parse_agents" {
+    let rs = parse_repos(r#"{"result":{"repos":[{"id":"r1","path":"/p/one"}]}}"#)?
+    assert rs[0].1 == "/p/one"
+    let ags = parse_agents(r#"{"result":{"agents":[{"id":"kiro","name":"Kiro","default":true}]}}"#)?
+    assert ags[0].is_default
+}

@@ -1,0 +1,133 @@
+namespace bloody_hell
+
+fn fixture_catalog() -> Catalog needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AppError } {
+    load_catalog(Source.Fixture { dir: "core/fixtures" }, State { prefs: [] })?
+}
+
+fn req(kind: str, names: Vec<str>, agent: str, provider: str, model: str) -> Request {
+    Request { kind: kind.clone(), names: names.clone(), all: false, agent: agent.clone(), provider: provider.clone(), model: model.clone(), effort: "", validate: true }
+}
+
+test "fixture catalog loads and joins repos" {
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        assert cat.bots.len() == 3
+        assert cat.projects.len() == 3
+        assert cat.projects[0].path == "/work/web"
+        assert cat.projects[2].path == ""
+        assert cat.agents.len() == 4
+        assert cat.agents[0].has_models
+        assert !cat.agents[2].has_models
+    }
+}
+
+test "batch plan for bots builds orca commands and never runs them" {
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        let plan = build_plan(cat, req("bot", ["alfa", "Beta"], "", "alibaba", "glm-5.1"))?
+        assert plan.len() == 2
+        assert plan[0].model == "alibaba/glm-5.1"
+        assert plan[0].status == "planned"
+        assert plan[0].command[1] == "bot"
+        assert plan[0].command.contains("--model")
+        assert plan[1].agent == "hermes"
+    }
+}
+
+test "unknown model and unknown bot fail the whole batch" {
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        let r1 = try { build_plan(cat, req("bot", ["Alfa"], "", "", "nope/none"))? }
+        assert r1 is .Err(e) && e.code == "unknown_model" && e.exit == EXIT_NOT_FOUND
+        let r2 = try { build_plan(cat, req("bot", ["Alfa", "Ghost"], "", "", "alibaba/glm-5.1"))? }
+        assert r2 is .Err(e2) && e2.code == "no_such_bot"
+    }
+}
+
+test "provider mismatch and empty requests are usage errors" {
+    let r1 = try { resolve_model("deepseek", "alibaba/glm-5.1")? }
+    assert r1 is .Err(e) && e.exit == EXIT_USAGE
+    assert resolve_model("alibaba", "glm")? == "alibaba/glm"
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        let r2 = try { build_plan(cat, req("bot", ["Alfa"], "", "", ""))? }
+        assert r2 is .Err(e2) && e2.exit == EXIT_USAGE
+    }
+}
+
+test "project plans are local and keep the checkout" {
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        let plan = build_plan(cat, req("project", ["web", "api"], "kiro", "", ""))?
+        assert plan.len() == 2
+        assert plan[0].local
+        assert plan[0].command.len() == 0
+        assert plan[0].agent == "kiro"
+        assert plan[1].name == "api"
+    }
+}
+
+test "all selects every bot" {
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        let r = Request { kind: "bot", names: [], all: true, agent: "", provider: "", model: "deepseek/deepseek-chat", effort: "", validate: true }
+        assert build_plan(cat, r)?.len() == 3
+    }
+}
+
+test "upsert_pref merges and default clears" {
+    let st = State { prefs: [] }
+    upsert_pref(mut st, Pref { kind: "bot", key: "A", agent: "opencode2", model: "x/y", effort: "" })
+    upsert_pref(mut st, Pref { kind: "bot", key: "A", agent: "", model: "", effort: "high" })
+    assert st.prefs.len() == 1
+    assert st.prefs[0].model == "x/y"
+    assert st.prefs[0].effort == "high"
+    upsert_pref(mut st, Pref { kind: "bot", key: "A", agent: "", model: "default", effort: "" })
+    assert st.prefs[0].model == ""
+}
+
+test "apply runs orca commands through the Process layer and records state" {
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        let plan = build_plan(cat, req("bot", ["Alfa"], "", "", "deepseek/deepseek-chat"))?
+        let st = State { prefs: [] }
+        provide { std.sys.Process.Test } {
+            let failed = apply_plan(mut plan, mut st)
+            assert failed == 0
+        }
+        assert plan[0].status == "applied"
+        assert st.prefs.len() == 1
+        assert st.prefs[0].key == "Alfa"
+        assert st.prefs[0].model == "deepseek/deepseek-chat"
+    }
+}
+
+test "apply marks an action failed when orca cannot start" {
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        let plan = build_plan(cat, req("bot", ["Alfa"], "", "", "deepseek/deepseek-chat"))?
+        plan[0].command = [""]
+        let st = State { prefs: [] }
+        provide { std.sys.Process.Test } {
+            assert apply_plan(mut plan, mut st) == 1
+        }
+        assert plan[0].status == "failed"
+        assert st.prefs.len() == 0
+    }
+}
+
+test "launch_command targets the project checkout with the saved choice" {
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        let p = cat.projects[0].clone()
+        p.agent = "opencode"
+        p.model = "alibaba/glm-5.1"
+        let argv = launch_command(p, "hi")?
+        assert argv.contains("path:/work/web")
+        assert argv.contains("--prompt")
+        let none = cat.projects[2].clone()
+        none.agent = "kiro"
+        let r = try { launch_command(none, "")? }
+        assert r is .Err(e) && e.exit == EXIT_NOT_FOUND
+    }
+}

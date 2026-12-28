@@ -1,0 +1,9 @@
+{"ok":true,"result":[
+{"agent":"opencode","origin":"probe","models":[
+{"id":"alibaba/glm-5.1","label":"Alibaba / GLM-5.1","isDefault":false,"efforts":[],"effortsKnown":false},
+{"id":"alibaba/deepseek-v4-pro","label":"Alibaba / DeepSeek V4 Pro","isDefault":false,"efforts":[],"effortsKnown":false},
+{"id":"deepseek/deepseek-chat","label":"DeepSeek / Chat","isDefault":true,"efforts":[],"effortsKnown":false},
+{"id":"opencode/big-pickle","label":"OpenCode / Big Pickle","isDefault":false,"efforts":[],"effortsKnown":false}
+]},
+{"agent":"omp","models":[],"error":"The provider did not return a model listing for this host and workspace."}
+]}

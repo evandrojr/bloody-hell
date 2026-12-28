@@ -1,0 +1,211 @@
+namespace bloody_hell
+
+/// What to set on a batch of bots or projects. Empty `agent`/`provider`/`model`/`effort` mean
+/// "leave as is".
+pub struct Request {
+    kind: str,
+    names: Vec<str>,
+    all: bool,
+    agent: str,
+    provider: str,
+    model: str,
+    effort: str,
+    validate: bool,
+}
+
+/// One step of a plan: what happens to one bot or project, and the `orca` command that does it.
+/// `local` actions only update this tool's state file (Orca has no per-project model setting).
+@derive(std.Json, Eq, Show)
+pub struct Action {
+    kind: str,
+    id: str,
+    name: str,
+    agent: str,
+    model: str,
+    effort: str,
+    command: Vec<str>,
+    local: bool,
+    status: str,
+    message: str,
+}
+
+fn same(a: str, b: str) -> bool {
+    std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b)
+}
+
+/// Indexes of the bots matched by `names` (name or id, case-insensitive), or all of them.
+pub fn select_bots(bots: Vec<Bot>, names: Vec<str>, all: bool) -> Vec<u64> fails { AppError } {
+    let out: Vec<u64> = []
+    if all {
+        for i in 0..bots.len() { out.push(i) }
+        return out
+    }
+    for n in names {
+        let hit = loop (i: u64 = 0) {
+            if i >= bots.len() { break std.u64.MAX }
+            if same(bots[i].name, n) || bots[i].id == n { break i }
+            continue(i + 1)
+        }
+        if hit == std.u64.MAX { fail AppError.not_found("no_such_bot", "no bot named `$n`") }
+        if !out.contains(hit) { out.push(hit) }
+    }
+    out
+}
+
+/// Indexes of the projects matched by `names` (display name, project id or repo id), or all.
+pub fn select_projects(projects: Vec<Project>, names: Vec<str>, all: bool) -> Vec<u64> fails { AppError } {
+    let out: Vec<u64> = []
+    if all {
+        for i in 0..projects.len() { out.push(i) }
+        return out
+    }
+    for n in names {
+        let hit = loop (i: u64 = 0) {
+            if i >= projects.len() { break std.u64.MAX }
+            let p = projects[i]
+            if same(p.name, n) || p.id == n || p.repo_id == n { break i }
+            continue(i + 1)
+        }
+        if hit == std.u64.MAX { fail AppError.not_found("no_such_project", "no project named `$n`") }
+        if !out.contains(hit) { out.push(hit) }
+    }
+    out
+}
+
+/// Combines `--provider` and `--model` into one model id (`provider/model`).
+pub fn resolve_model(provider: str, model: str) -> str fails { AppError } {
+    if model == "" {
+        if provider != "" { fail AppError.usage("--provider needs --model") }
+        return ""
+    }
+    if model == "default" { return model.clone() }
+    let have = provider_of(model)
+    if provider == "" { return model.clone() }
+    if have == "" { return "$provider/$model" }
+    if have != provider { fail AppError.usage("model `$model` is not from provider `$provider`") }
+    model.clone()
+}
+
+/// The agent whose model catalog applies to `agent`: itself when it lists models, else `fallback`.
+pub fn catalog_agent(models: Vec<ModelInfo>, agent: str, fallback: str) -> str {
+    for m in models {
+        if m.agent == agent { return agent.clone() }
+    }
+    fallback.clone()
+}
+
+fn model_known(models: Vec<ModelInfo>, agent: str, id: str) -> bool {
+    for m in models {
+        if m.agent == agent && m.id == id { return true }
+    }
+    false
+}
+
+fn check_model(cat: Catalog, agent: str, model: str, validate: bool) -> str fails { AppError } {
+    if model == "" || model == "default" || !validate { return "" }
+    let via = catalog_agent(cat.models, agent, "opencode")
+    let listed = false
+    for m in cat.models { if m.agent == via { listed = true } }
+    if !listed { return "no model catalog for `$agent`; model not validated" }
+    if !model_known(cat.models, via, model) {
+        fail AppError.not_found("unknown_model", "model `$model` is not in the `$via` catalog (see `list models`)")
+    }
+    if via != agent { return "validated against the `$via` catalog" }
+    ""
+}
+
+fn bot_command(bot: Bot, agent: str, model: str, effort: str) -> Vec<str> needs { std.sys.Env } {
+    let argv: Vec<str> = [orca_program(), "bot", "set", "--bot", bot.name.clone()]
+    if agent != "" { argv.push("--agent"); argv.push(agent.clone()) }
+    if model != "" { argv.push("--model"); argv.push(model.clone()) }
+    if effort != "" { argv.push("--effort"); argv.push(effort.clone()) }
+    argv.push("--json")
+    argv
+}
+
+/// Builds the plan for `req` without touching anything. Every target is validated first, so a bad
+/// model or name fails the whole batch before any change is made.
+pub fn build_plan(cat: Catalog, req: Request) -> Vec<Action> needs { std.sys.Env } fails { AppError } {
+    if req.agent == "" && req.model == "" && req.effort == "" && req.provider == "" {
+        fail AppError.usage("nothing to set: pass --agent, --model, --provider or --effort")
+    }
+    let model = resolve_model(req.provider, req.model)?
+    let out: Vec<Action> = []
+    if req.kind == "bot" {
+        let picked = select_bots(cat.bots, req.names, req.all)?
+        if picked.len() == 0 { fail AppError.usage("no bots selected: pass --bot NAME[,NAME] or --all") }
+        for i in picked {
+            let b = cat.bots[i]
+            let agent = if req.agent != "" { req.agent.clone() } else { b.agent.clone() }
+            let note = check_model(cat, agent, model, req.validate)?
+            out.push(Action {
+                kind: "bot", id: b.id.clone(), name: b.name.clone(),
+                agent: agent.clone(), model: model.clone(), effort: req.effort.clone(),
+                command: bot_command(b, req.agent, model, req.effort),
+                local: false, status: "planned", message: note,
+            })
+        }
+    } else {
+        let picked = select_projects(cat.projects, req.names, req.all)?
+        if picked.len() == 0 { fail AppError.usage("no projects selected: pass --project NAME[,NAME] or --all") }
+        for i in picked {
+            let p = cat.projects[i]
+            let agent = if req.agent != "" { req.agent.clone() } else { p.agent.clone() }
+            let note = check_model(cat, agent, model, req.validate)?
+            let msg = if note == "" { "saved in bloody-hell state (Orca has no per-project model)" } else { note }
+            out.push(Action {
+                kind: "project", id: p.id.clone(), name: p.name.clone(),
+                agent: agent.clone(), model: model.clone(), effort: req.effort.clone(),
+                command: [], local: true, status: "planned", message: msg,
+            })
+        }
+    }
+    out
+}
+
+/// The `orca agent launch` command for a project's saved choice.
+pub fn launch_command(p: Project, prompt: str) -> Vec<str> needs { std.sys.Env } fails { AppError } {
+    if p.path == "" { fail AppError.not_found("no_checkout", "project `${p.name}` has no checkout path") }
+    if p.agent == "" { fail AppError.usage("project `${p.name}` has no saved agent; run `set projects --agent ...` first") }
+    let argv: Vec<str> = [orca_program(), "agent", "launch", "--agent", p.agent.clone()]
+    if p.model != "" && p.model != "default" { argv.push("--model"); argv.push(p.model.clone()) }
+    if p.effort != "" && p.model != "" { argv.push("--effort"); argv.push(p.effort.clone()) }
+    argv.push("--worktree")
+    argv.push("path:${p.path}")
+    if prompt != "" { argv.push("--prompt"); argv.push(prompt.clone()) }
+    argv.push("--json")
+    argv
+}
+
+/// Runs the plan. Orca commands run one by one; a failure marks that action `failed` and the rest
+/// still run. Local actions update `state` (the caller writes it). Returns how many failed.
+pub fn apply_plan(mut actions: Vec<Action>, mut state: State) -> u64 needs { std.sys.Process } {
+    let failed: u64 = 0
+    for a in mut actions {
+        if a.local {
+            upsert_pref(mut state, Pref { kind: a.kind.clone(), key: a.id.clone(), agent: a.agent.clone(), model: a.model.clone(), effort: a.effort.clone() })
+            a.status = "applied"
+        } else {
+            let ran = try { run_argv(a.command.clone())?; "" } catch { e => e.message.clone() }
+            if ran == "" {
+                a.status = "applied"
+                upsert_pref(mut state, Pref { kind: a.kind.clone(), key: a.name.clone(), agent: a.agent.clone(), model: a.model.clone(), effort: a.effort.clone() })
+            } else {
+                a.status = "failed"
+                a.message = ran
+                failed += 1
+            }
+        }
+    }
+    failed
+}
+
+/// Applies `actions` unless `dry`, saves the state file, and reports the outcome.
+pub fn execute_plan(command: str, warnings: Vec<str>, mut actions: Vec<Action>, mut st: State, sp: str, dry: bool) -> PlanOut needs { std.sys.Process, std.sys.Fs } fails { AppError } {
+    let failed: u64 = 0
+    if !dry {
+        failed = apply_plan(mut actions, mut st)
+        write_state(sp, st)?
+    }
+    PlanOut { ok: failed == 0, command: command.clone(), dry_run: dry, failed, actions: actions.clone(), warnings: warnings.clone() }
+}

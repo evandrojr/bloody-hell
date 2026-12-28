@@ -1,0 +1,232 @@
+namespace bloody_hell_gui
+
+@derive(Copy, Eq)
+pub enum Msg {
+    ToggleBot { i: u64 },
+    ToggleProject { i: u64 },
+    BotsAll,
+    BotsNone,
+    ProjectsAll,
+    ProjectsNone,
+    PickAgent { i: u64 },
+    PickProvider { i: u64 },
+    PickModel { i: u64 },
+    ToggleDry,
+    Preview,
+    Apply,
+    Reload,
+}
+
+/// Window state. `agent`, `provider` and `model` are 0 for "leave as is", else index + 1 into
+/// the agent list, provider list and the provider-filtered model list.
+pub struct Gui {
+    cat: bloody_hell.Catalog,
+    source: bloody_hell.Source,
+    state_path: str,
+    bots: Vec<bool>,
+    projects: Vec<bool>,
+    agent: u64,
+    provider: u64,
+    model: u64,
+    dry: bool,
+    effort: str,
+    log: Vec<str>,
+}
+
+fn flags(n: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for _ in 0..n { out.push(false) }
+    out
+}
+
+fn set_all(mut v: Vec<bool>, on: bool) {
+    for x in mut v { x = on }
+}
+
+fn count_on(v: Vec<bool>) -> u64 {
+    let n: u64 = 0
+    for x in v { if x { n += 1 } }
+    n
+}
+
+fn provider_names(s: Gui) -> Vec<bloody_hell.Provider> {
+    bloody_hell.providers(s.cat.models, "")
+}
+
+/// Model ids offered under the chosen provider (and agent catalog, when one is chosen).
+fn visible_models(s: Gui) -> Vec<bloody_hell.ModelInfo> {
+    let provs = provider_names(s)
+    let want = if s.provider > 0 && s.provider <= provs.len() { provs[s.provider - 1].name.clone() } else { "" }
+    let agent = if s.agent > 0 && s.agent <= s.cat.agents.len() { s.cat.agents[s.agent - 1].id.clone() } else { "" }
+    let via = if agent == "" { "" } else { bloody_hell.catalog_agent(s.cat.models, agent, "opencode") }
+    s.cat.models.filter { m => (want == "" || m.provider == want) && (via == "" || m.agent == via) }
+}
+
+fn build_requests(s: Gui) -> Vec<bloody_hell.Request> {
+    let models = visible_models(s)
+    let agent = if s.agent > 0 && s.agent <= s.cat.agents.len() { s.cat.agents[s.agent - 1].id.clone() } else { "" }
+    let model = if s.model > 0 && s.model <= models.len() { models[s.model - 1].id.clone() } else { "" }
+    let bots: Vec<str> = []
+    for i in 0..s.cat.bots.len() { if s.bots[i] { bots.push(s.cat.bots[i].name.clone()) } }
+    let projects: Vec<str> = []
+    for i in 0..s.cat.projects.len() { if s.projects[i] { projects.push(s.cat.projects[i].name.clone()) } }
+    let out: Vec<bloody_hell.Request> = []
+    if bots.len() > 0 {
+        out.push(bloody_hell.Request { kind: "bot", names: bots, all: false, agent: agent.clone(), provider: "", model: model.clone(), effort: s.effort.clone(), validate: true })
+    }
+    if projects.len() > 0 {
+        out.push(bloody_hell.Request { kind: "project", names: projects, all: false, agent: agent.clone(), provider: "", model: model.clone(), effort: s.effort.clone(), validate: true })
+    }
+    out
+}
+
+/// Builds (and, unless dry-run is on and `apply` is false, runs) the plan, logging the result.
+fn run_plan(mut s: Gui, apply: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    s.log.clear()
+    let reqs = build_requests(s)
+    if reqs.len() == 0 { s.log.push("select at least one bot or project"); return }
+    let dry = s.dry || !apply
+    let read_only = match s.source { bloody_hell.Source.Fixture { .. } => true, bloody_hell.Source.Live => false }
+    if read_only && !dry { s.log.push("fixtures are read-only: switch on dry-run"); return }
+    let st = try { bloody_hell.read_state(s.state_path)? } catch { bloody_hell.AppError { .. } => bloody_hell.State { prefs: [] } }
+    for r in reqs {
+        let label = if r.kind == "bot" { "set bots" } else { "set projects" }
+        let outcome = try {
+            let actions = bloody_hell.build_plan(s.cat, r)?
+            let out = bloody_hell.execute_plan(label, s.cat.warnings, mut actions, mut st, s.state_path, dry)?
+            bloody_hell.text_plan(out)
+        } catch {
+            e => "error: ${e.message}\n"
+        }
+        for line in outcome.lines() { s.log.push(line.clone()) }
+    }
+    if !dry { reload(mut s) }
+}
+
+fn reload(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let st = try { bloody_hell.read_state(s.state_path)? } catch { bloody_hell.AppError { .. } => bloody_hell.State { prefs: [] } }
+    let cat = try { bloody_hell.load_catalog(s.source, st)? } catch { e => { s.log.push("reload failed: ${e.message}"); return } }
+    s.bots = flags(cat.bots.len())
+    s.projects = flags(cat.projects.len())
+    s.cat = cat
+}
+
+fn check(on: bool) -> ui.kit.CheckState {
+    if on { ui.kit.CheckState.Checked } else { ui.kit.CheckState.Unchecked }
+}
+
+fn draw(s: Gui, mut v: ui.View<Msg>) {
+    let theme = ui.tokens.Theme.Dark
+    let provs = provider_names(s)
+    let models = visible_models(s)
+    v.col("root", ui.Box { gap: 10.0, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
+        ui.kit.section_heading(mut v, "title", "bloody-hell: batch model and provider selection for Orca", theme)
+        v.row("cols", ui.Box { gap: 12.0, h: .Fill }) { mut v =>
+            v.col("bots", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+                ui.kit.section_heading(mut v, "bots-h", "Bots (${count_on(s.bots)}/${s.cat.bots.len()})", theme)
+                v.row("bots-b", ui.Box { gap: 6.0 }) { mut v =>
+                    ui.kit.button(mut v, "bots-all", "All", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.BotsAll)
+                    ui.kit.button(mut v, "bots-none", "None", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.BotsNone)
+                }
+                v.scroll("bots-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
+                    for i in 0..s.cat.bots.len() {
+                        let b = s.cat.bots[i]
+                        let m = if b.model == "" { "default model" } else { b.model.clone() }
+                        ui.kit.checkbox(mut v, "bot$i", "${b.name}  [${b.agent}] $m", check(s.bots[i]), Msg.ToggleBot { i }, theme)
+                    }
+                }
+            }
+            v.col("projects", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+                ui.kit.section_heading(mut v, "proj-h", "Projects (${count_on(s.projects)}/${s.cat.projects.len()})", theme)
+                v.row("proj-b", ui.Box { gap: 6.0 }) { mut v =>
+                    ui.kit.button(mut v, "proj-all", "All", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.ProjectsAll)
+                    ui.kit.button(mut v, "proj-none", "None", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.ProjectsNone)
+                }
+                v.scroll("proj-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
+                    for i in 0..s.cat.projects.len() {
+                        let p = s.cat.projects[i]
+                        let m = if p.model == "" { "default model" } else { p.model.clone() }
+                        ui.kit.checkbox(mut v, "proj$i", "${p.name}  $m", check(s.projects[i]), Msg.ToggleProject { i }, theme)
+                    }
+                }
+            }
+            v.col("agents", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+                ui.kit.section_heading(mut v, "agent-h", "Agent", theme)
+                v.scroll("agent-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
+                    ui.kit.radio_row(mut v, "agent-keep", "(keep current)", s.agent == 0, Msg.PickAgent { i: 0 }, theme)
+                    for i in 0..s.cat.agents.len() {
+                        ui.kit.radio_row(mut v, "agent$i", s.cat.agents[i].id.clone(), s.agent == i + 1, Msg.PickAgent { i: i + 1 }, theme)
+                    }
+                }
+            }
+            v.col("provs", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+                ui.kit.section_heading(mut v, "prov-h", "Provider", theme)
+                v.scroll("prov-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
+                    ui.kit.radio_row(mut v, "prov-any", "(any)", s.provider == 0, Msg.PickProvider { i: 0 }, theme)
+                    for i in 0..provs.len() {
+                        ui.kit.radio_row(mut v, "prov$i", "${provs[i].name} (${provs[i].models})", s.provider == i + 1, Msg.PickProvider { i: i + 1 }, theme)
+                    }
+                }
+            }
+            v.col("models", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+                ui.kit.section_heading(mut v, "model-h", "Model (${models.len()})", theme)
+                v.scroll("model-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
+                    ui.kit.radio_row(mut v, "model-keep", "(keep current)", s.model == 0, Msg.PickModel { i: 0 }, theme)
+                    for i in 0..models.len() {
+                        ui.kit.radio_row(mut v, "model$i", models[i].id.clone(), s.model == i + 1, Msg.PickModel { i: i + 1 }, theme)
+                    }
+                }
+            }
+        }
+        v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            ui.kit.switch(mut v, "dry", "Dry-run", s.dry, Msg.ToggleDry, theme)
+            ui.kit.button(mut v, "preview", "Preview plan", ui.kit.ButtonStyle {}, theme, Msg.Preview)
+            ui.kit.button(mut v, "apply", "Apply", ui.kit.ButtonStyle { kind: .Primary }, theme, Msg.Apply)
+            ui.kit.button(mut v, "reload", "Reload", ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.Reload)
+        }
+        v.scroll("log", ui.Box { gap: 1.0, h: .Fixed { pt: 150.0 } }) { mut v =>
+            for i in 0..s.log.len() { v.label(s.log[i].clone()) }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let parsed = try { bloody_hell.parse_args(std.os.args())? } catch { e => { std.sys.Stdio.eprintln("error: ${e.message}"); return e.exit } }
+        let dir = bloody_hell.opt(parsed, "fixtures")
+        let source = if dir == "" { bloody_hell.Source.Live } else { bloody_hell.Source.Fixture { dir } }
+        let sp = if bloody_hell.opt(parsed, "state") == "" { bloody_hell.default_state_path() } else { bloody_hell.opt(parsed, "state") }
+        let loaded = try {
+            let st = bloody_hell.read_state(sp)?
+            bloody_hell.load_catalog(source, st)?
+        } catch {
+            e => { std.sys.Stdio.eprintln("error: ${e.message}"); return e.exit }
+        }
+        let gui = Gui {
+            bots: flags(loaded.bots.len()), projects: flags(loaded.projects.len()),
+            cat: loaded, source, state_path: sp, agent: 0, provider: 0, model: 0,
+            dry: true, effort: "", log: [],
+        }
+        provide { ui.WindowHost } {
+            ui.app.run("bloody-hell", 1280.0, 720.0, gui, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
+        }
+    }
+}
+
+fn on(mut s: Gui, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    match move msg {
+        Msg.ToggleBot { i } => s.bots[i] = !s.bots[i],
+        Msg.ToggleProject { i } => s.projects[i] = !s.projects[i],
+        Msg.BotsAll => set_all(mut s.bots, true),
+        Msg.BotsNone => set_all(mut s.bots, false),
+        Msg.ProjectsAll => set_all(mut s.projects, true),
+        Msg.ProjectsNone => set_all(mut s.projects, false),
+        Msg.PickAgent { i } => { s.agent = i; s.model = 0 },
+        Msg.PickProvider { i } => { s.provider = i; s.model = 0 },
+        Msg.PickModel { i } => s.model = i,
+        Msg.ToggleDry => s.dry = !s.dry,
+        Msg.Preview => run_plan(mut s, false),
+        Msg.Apply => run_plan(mut s, true),
+        Msg.Reload => reload(mut s),
+    }
+}

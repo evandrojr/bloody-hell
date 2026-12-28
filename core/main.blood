@@ -1,0 +1,145 @@
+namespace bloody_hell
+
+const HELP: str = """
+bloody-hell: batch-select agents, providers and models for Orca bots and projects.
+
+usage: bloody-hell [--json] [--fixtures DIR] [--state FILE] COMMAND
+
+commands:
+  list bots|projects|agents|models|providers [--agent A] [--provider P]
+  set bots     (--bot NAME[,NAME].. | --all) [--agent A] [--provider P] [--model M] [--effort E] [--dry-run]
+  set projects (--project NAME[,NAME].. | --all) [--agent A] [--provider P] [--model M] [--effort E] [--dry-run]
+  launch --project NAME [--prompt TEXT] [--dry-run]   start the saved agent/model in the project's checkout
+  help
+
+options:
+  --json            machine-readable output ({"ok":..}); errors go to stdout as {"ok":false,"error":{..}}
+  --dry-run         show the plan and orca commands; change nothing
+  --fixtures DIR    read recorded orca output from DIR instead of calling orca (implies read-only)
+  --state FILE      local state (default $$BLOODY_HELL_STATE or ~/.config/bloody-hell/state.json)
+  --no-validate     skip the model catalog check
+  --model default / --effort default   reset to the agent's default
+
+exit codes: 0 ok, 1 orca/io failure, 2 usage, 3 not found (bot, project, model), 4 partly applied
+"""
+
+fn emit(s: str) needs { std.sys.Stdio } fails { AppError } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(s))?
+    } catch {
+        std.sys.IoError { .. } => fail AppError.failed("io", "cannot write to stdout")
+    }
+}
+
+fn source_of(a: Args) -> Source {
+    let dir = opt(a, "fixtures")
+    if dir == "" { Source.Live } else { Source.Fixture { dir } }
+}
+
+fn state_path(a: Args) -> str needs { std.sys.Env } {
+    let p = opt(a, "state")
+    if p == "" { default_state_path() } else { p }
+}
+
+fn show_error(a: Args, e: AppError) -> u8 needs { std.sys.Stdio } {
+    let text = if flag(a, "json") { "${std.json.encode(ErrorOut { ok: false, error: e.clone() })}\n" } else { "error: ${e.message}" }
+    if flag(a, "json") { std.sys.Stdio.write_out(std.bytes.of_str(text)) ?? () } else { std.sys.Stdio.eprintln(text) }
+    e.exit
+}
+
+fn list_cmd(a: Args, cat: Catalog) -> str fails { AppError } {
+    let what = if a.words.len() > 1 { a.words[1].clone() } else { fail AppError.usage("list what? bots|projects|agents|models|providers") }
+    let json = flag(a, "json")
+    let ws = cat.warnings.clone()
+    let agent = opt(a, "agent")
+    let provider = opt(a, "provider")
+    if what == "bots" {
+        let bots = cat.bots.filter { b => agent == "" || b.agent == agent }
+        if json { "${std.json.encode(BotsOut { ok: true, command: "list bots", count: bots.len(), bots, warnings: ws })}\n" } else { text_bots(bots) }
+    } else if what == "projects" {
+        let ps = cat.projects.clone()
+        if json { "${std.json.encode(ProjectsOut { ok: true, command: "list projects", count: ps.len(), projects: ps, warnings: ws })}\n" } else { text_projects(ps) }
+    } else if what == "agents" {
+        let ag = cat.agents.clone()
+        if json { "${std.json.encode(AgentsOut { ok: true, command: "list agents", count: ag.len(), agents: ag, warnings: ws })}\n" } else { text_agents(ag) }
+    } else if what == "models" {
+        let ms = cat.models.filter { m => (agent == "" || m.agent == agent) && (provider == "" || m.provider == provider) }
+        if json { "${std.json.encode(ModelsOut { ok: true, command: "list models", count: ms.len(), models: ms, warnings: ws })}\n" } else { text_models(ms) }
+    } else if what == "providers" {
+        let ps = providers(cat.models, agent)
+        if json { "${std.json.encode(ProvidersOut { ok: true, command: "list providers", count: ps.len(), providers: ps, warnings: ws })}\n" } else { text_providers(ps) }
+    } else {
+        fail AppError.usage("unknown list target `$what`")
+    }
+}
+
+fn finish_plan(a: Args, command: str, cat: Catalog, mut actions: Vec<Action>, mut st: State, sp: str) -> PlanOut needs { std.sys.Process, std.sys.Fs } fails { AppError } {
+    let dry = flag(a, "dry-run")
+    if opt(a, "fixtures") != "" && !dry { fail AppError.usage("--fixtures is read-only: add --dry-run") }
+    execute_plan(command, cat.warnings, mut actions, mut st, sp, dry)?
+}
+
+fn set_cmd(a: Args, cat: Catalog, mut st: State, sp: str) -> PlanOut needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AppError } {
+    let what = if a.words.len() > 1 { a.words[1].clone() } else { fail AppError.usage("set what? bots|projects") }
+    if what != "bots" && what != "projects" { fail AppError.usage("unknown set target `$what`") }
+    let kind = if what == "bots" { "bot" } else { "project" }
+    let names = opt_list(a, kind)
+    let req = Request {
+        kind: kind.clone(), names, all: flag(a, "all"),
+        agent: opt(a, "agent"), provider: opt(a, "provider"), model: opt(a, "model"),
+        effort: opt(a, "effort"), validate: !flag(a, "no-validate"),
+    }
+    let actions = build_plan(cat, req)?
+    finish_plan(a, "set $what", cat, mut actions, mut st, sp)?
+}
+
+fn launch_cmd(a: Args, cat: Catalog) -> PlanOut needs { std.sys.Process, std.sys.Env } fails { AppError } {
+    let picked = select_projects(cat.projects, opt_list(a, "project"), false)?
+    if picked.len() != 1 { fail AppError.usage("launch needs exactly one --project") }
+    let p = cat.projects[picked[0]]
+    let argv = launch_command(p, opt(a, "prompt"))?
+    let act = Action {
+        kind: "project", id: p.id.clone(), name: p.name.clone(), agent: p.agent.clone(), model: p.model.clone(),
+        effort: p.effort.clone(), command: argv.clone(), local: false, status: "planned", message: "",
+    }
+    let dry = flag(a, "dry-run")
+    if opt(a, "fixtures") != "" && !dry { fail AppError.usage("--fixtures is read-only: add --dry-run") }
+    let failed: u64 = 0
+    if !dry {
+        let r = try { run_argv(argv)?; "" } catch { e => e.message.clone() }
+        if r == "" { act.status = "applied" } else { act.status = "failed"; act.message = r; failed = 1 }
+    }
+    PlanOut { ok: failed == 0, command: "launch", dry_run: dry, failed, actions: [act], warnings: cat.warnings.clone() }
+}
+
+fn dispatch(a: Args) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { AppError } {
+    if a.words.len() == 0 || flag(a, "help") || a.words[0] == "help" {
+        emit(HELP)?
+        return EXIT_OK
+    }
+    let cmd = a.words[0].clone()
+    if cmd != "list" && cmd != "set" && cmd != "launch" { fail AppError.usage("unknown command `$cmd`") }
+    let sp = state_path(a)
+    let st = read_state(sp)?
+    let cat = load_catalog(source_of(a), st)?
+    if cmd == "list" {
+        emit(list_cmd(a, cat)?)?
+        return EXIT_OK
+    }
+    let out = if cmd == "set" { set_cmd(a, cat, mut st, sp)? } else { launch_cmd(a, cat)? }
+    emit(if flag(a, "json") { "${std.json.encode(out)}\n" } else { text_plan(out) })?
+    if out.failed == 0 { EXIT_OK } else if out.failed < out.actions.len() { EXIT_PARTIAL } else { EXIT_FAILED }
+}
+
+/// The CLI entry point.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let parsed = try { parse_args(args)? } catch { e => { std.sys.Stdio.eprintln("error: ${e.message}"); return e.exit } }
+        try {
+            dispatch(parsed)?
+        } catch {
+            e => show_error(parsed, e),
+        }
+    }
+}

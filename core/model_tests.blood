@@ -1,0 +1,19 @@
+namespace bloody_hell
+
+test "provider_of splits at first slash" {
+    assert provider_of("alibaba/glm-5.1") == "alibaba"
+    assert provider_of("a/b/c") == "a"
+    assert provider_of("plain") == ""
+}
+
+test "providers counts per provider" {
+    let ms: Vec<ModelInfo> = []
+    ms.push(ModelInfo { agent: "opencode", id: "a/x", provider: "a", label: "", is_default: false })
+    ms.push(ModelInfo { agent: "opencode", id: "a/y", provider: "a", label: "", is_default: false })
+    ms.push(ModelInfo { agent: "opencode", id: "b/z", provider: "b", label: "", is_default: false })
+    let ps = providers(ms, "")
+    assert ps.len() == 2
+    assert ps[0].name == "a"
+    assert ps[0].models == 2
+    assert ps[1].models == 1
+}

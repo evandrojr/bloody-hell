@@ -1,0 +1,104 @@
+namespace bloody_hell
+
+/// Reads `result.<key>` from an Orca `--json` envelope and returns a cursor at that array.
+fn result_array(raw: [u8], key: str) -> std.json.Cursor fails { std.json.Bad } {
+    std.json.Cursor.new(raw).field("result")?.field(key)?
+}
+
+/// `orca bot list --json`
+pub fn parse_bots(src: str) -> Vec<Bot> fails { std.json.Bad } {
+    let raw = std.bytes.of_str(src)
+    let arr = result_array(raw, "bots")?
+    let out: Vec<Bot> = []
+    loop {
+        let .Some(e) = arr.next_elem()? else { break }
+        out.push(Bot {
+            id: e.str_or("id", "")?,
+            name: e.str_or("name", "")?,
+            agent: e.str_or("agent", "")?,
+            model: "",
+            effort: "",
+            paused: e.bool_or("paused", false)?,
+            specialty: e.str_or("specialty", "")?,
+        })
+    }
+    out
+}
+
+/// `orca project list --json`; checkout paths are filled later from `orca repo list --json`.
+pub fn parse_projects(src: str) -> Vec<Project> fails { std.json.Bad } {
+    let raw = std.bytes.of_str(src)
+    let arr = result_array(raw, "projects")?
+    let out: Vec<Project> = []
+    loop {
+        let .Some(e) = arr.next_elem()? else { break }
+        let repo_id = ""
+        if e.opt_field("sourceRepoIds")? is .Some(ids) {
+            let it = ids
+            if it.next_elem()? is .Some(first) { repo_id = first.as_str()? }
+        }
+        out.push(Project {
+            id: e.str_or("id", "")?,
+            name: e.str_or("displayName", "")?,
+            repo_id,
+            path: "",
+            agent: "",
+            model: "",
+            effort: "",
+        })
+    }
+    out
+}
+
+/// `orca repo list --json`: repo id -> checkout path, as `(id, path)` pairs.
+pub fn parse_repos(src: str) -> Vec<(str, str)> fails { std.json.Bad } {
+    let raw = std.bytes.of_str(src)
+    let arr = result_array(raw, "repos")?
+    let out: Vec<(str, str)> = []
+    loop {
+        let .Some(e) = arr.next_elem()? else { break }
+        out.push((e.str_or("id", "")?, e.str_or("path", "")?))
+    }
+    out
+}
+
+/// `orca agent installed --json`
+pub fn parse_agents(src: str) -> Vec<Agent> fails { std.json.Bad } {
+    let raw = std.bytes.of_str(src)
+    let arr = result_array(raw, "agents")?
+    let out: Vec<Agent> = []
+    loop {
+        let .Some(e) = arr.next_elem()? else { break }
+        out.push(Agent {
+            id: e.str_or("id", "")?,
+            name: e.str_or("name", "")?,
+            is_default: e.bool_or("default", false)?,
+            has_models: false,
+        })
+    }
+    out
+}
+
+/// `orca agent models --json` (all agents): `result` is an array of `{ agent, models: [...] }`.
+pub fn parse_models(src: str) -> Vec<ModelInfo> fails { std.json.Bad } {
+    let raw = std.bytes.of_str(src)
+    let groups = std.json.Cursor.new(raw).field("result")?
+    let out: Vec<ModelInfo> = []
+    loop {
+        let .Some(g) = groups.next_elem()? else { break }
+        let agent = g.str_or("agent", "")?
+        let .Some(models) = g.opt_field("models")? else { continue }
+        loop {
+            let .Some(m) = models.next_elem()? else { break }
+            let id = m.str_or("id", "")?
+            out.push(ModelInfo {
+                agent: agent.clone(),
+                id: id.clone(),
+                provider: provider_of(id),
+                label: m.str_or("label", "")?,
+                is_default: m.bool_or("isDefault", false)?,
+            })
+        }
+    }
+    out
+}

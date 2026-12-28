@@ -1,0 +1,173 @@
+namespace bloody_hell
+
+/// Where Orca data comes from: the `orca` CLI, or a directory of recorded `--json` outputs
+/// (`bots.json`, `projects.json`, `repos.json`, `agents.json`, `models.json`).
+pub enum Source {
+    Live,
+    Fixture { dir: str },
+}
+
+/// A local choice recorded by this tool: `kind` is `bot` or `project`, `key` the bot name or
+/// project id.
+@derive(std.Json, Eq, Show)
+pub struct Pref {
+    kind: str,
+    key: str,
+    agent: str,
+    model: str,
+    effort: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct State {
+    prefs: Vec<Pref>,
+}
+
+/// The `orca` program: `$BLOODY_HELL_ORCA` or `orca` from `PATH`.
+pub fn orca_program() -> str needs { std.sys.Env } {
+    std.sys.Env.var("BLOODY_HELL_ORCA") ?? "orca"
+}
+
+/// Runs `argv` and returns its stdout. A missing program or a nonzero exit becomes an `AppError`.
+pub fn run_argv(argv: Vec<str>) -> str needs { std.sys.Process } fails { AppError } {
+    let shown = std.text.join(argv, " ")
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = std.sys.Stream.Capture
+    try {
+        std.sys.Process.run(cmd)?.stdout
+    } catch {
+        std.sys.Nonzero { output } => {
+            let why = if output.stderr.trim() != "" { output.stderr } else { output.stdout }
+            fail AppError.failed("orca_failed", "`$shown` failed: ${why.trim()}")
+        }
+        std.sys.IoError { .. } => fail AppError.failed("orca_unavailable", "could not run `$shown`")
+    }
+}
+
+fn orca_argv(what: str) -> Vec<str> needs { std.sys.Env } {
+    let prog = orca_program()
+    if what == "bots" { [prog, "bot", "list", "--json"] }
+    else if what == "projects" { [prog, "project", "list", "--json"] }
+    else if what == "repos" { [prog, "repo", "list", "--json"] }
+    else if what == "agents" { [prog, "agent", "installed", "--json"] }
+    else { [prog, "agent", "models", "--json"] }
+}
+
+/// The raw JSON for `what` (`bots`, `projects`, `repos`, `agents`, `models`).
+pub fn fetch(src: Source, what: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AppError } {
+    match src {
+        Source.Live => run_argv(orca_argv(what))?,
+        Source.Fixture { dir } => {
+            let path = std.path.join(dir, "$what.json")
+            try {
+                std.sys.Fs.read_text(path)?
+            } catch {
+                _ => fail AppError.failed("fixture_missing", "cannot read fixture $path")
+            }
+        }
+    }
+}
+
+fn bad(what: str) -> AppError {
+    AppError.failed("bad_json", "unexpected JSON from orca for $what")
+}
+
+/// Loads bots, projects, agents and models, then overlays this tool's saved choices from `state`.
+pub fn load_catalog(src: Source, state: State) -> Catalog needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AppError } {
+    let bots = try { parse_bots(fetch(src, "bots")?)? } catch { std.json.Bad { .. } => fail bad("bots"), e => fail e }
+    let projects = try { parse_projects(fetch(src, "projects")?)? } catch { std.json.Bad { .. } => fail bad("projects"), e => fail e }
+    let repos = try { parse_repos(fetch(src, "repos")?)? } catch { AppError { .. } | std.json.Bad { .. } => [] }
+    let agents = try { parse_agents(fetch(src, "agents")?)? } catch { std.json.Bad { .. } => fail bad("agents"), e => fail e }
+    let warnings: Vec<str> = []
+    let models = try { parse_models(fetch(src, "models")?)? } catch {
+        AppError { .. } | std.json.Bad { .. } => {
+            warnings.push("model catalog unavailable; models are not validated")
+            []
+        }
+    }
+    for p in mut projects {
+        for r in repos {
+            if r.0 == p.repo_id { p.path = r.1.clone() }
+        }
+    }
+    for a in mut agents {
+        for m in models {
+            if m.agent == a.id { a.has_models = true }
+        }
+    }
+    overlay(mut bots, mut projects, state)
+    Catalog { bots, projects, agents, models, warnings }
+}
+
+fn overlay(mut bots: Vec<Bot>, mut projects: Vec<Project>, state: State) {
+    for pref in state.prefs {
+        if pref.kind == "bot" {
+            for b in mut bots {
+                if b.name == pref.key {
+                    if pref.agent != "" { b.agent = pref.agent.clone() }
+                    b.model = pref.model.clone()
+                    b.effort = pref.effort.clone()
+                }
+            }
+        } else {
+            for p in mut projects {
+                if p.id == pref.key {
+                    p.agent = pref.agent.clone()
+                    p.model = pref.model.clone()
+                    p.effort = pref.effort.clone()
+                }
+            }
+        }
+    }
+}
+
+/// Default state path: `--state`, else `$BLOODY_HELL_STATE`, else `~/.config/bloody-hell/state.json`.
+pub fn default_state_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("BLOODY_HELL_STATE") is .Some(p) { return p }
+    let home = std.sys.Env.var("HOME") ?? "."
+    std.path.join(home, ".config/bloody-hell/state.json")
+}
+
+/// Reads the state file; a missing or empty file is an empty state, a corrupt one is an error.
+pub fn read_state(path: str) -> State needs { std.sys.Fs } fails { AppError } {
+    let present = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !present { return State { prefs: [] } }
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail AppError.failed("state_unreadable", "cannot read $path") }
+    if text.trim() == "" { return State { prefs: [] } }
+    try { std.json.decode<State>(text)? } catch { _ => fail AppError.failed("state_corrupt", "invalid JSON in $path") }
+}
+
+pub fn write_state(path: str, state: State) needs { std.sys.Fs } fails { AppError } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.write_text(path, std.json.encode(state))?
+    } catch {
+        _ => fail AppError.failed("state_unwritable", "cannot write $path")
+    }
+}
+
+fn merged(old: str, new: str) -> str {
+    if new == "" { old.clone() } else if new == "default" { "" } else { new.clone() }
+}
+
+/// Merges `pref` into the saved choice for (`kind`, `key`): empty fields keep the old value and
+/// `default` clears it. Adds the entry when none exists.
+pub fn upsert_pref(mut state: State, pref: Pref) {
+    for p in mut state.prefs {
+        if p.kind == pref.kind && p.key == pref.key {
+            let agent = merged(p.agent, pref.agent)
+            let model = merged(p.model, pref.model)
+            let effort = merged(p.effort, pref.effort)
+            // a new agent drops the old agent's model unless one is given with it
+            if pref.agent != "" && pref.agent != p.agent && pref.model == "" { model = "" }
+            p.agent = agent
+            p.model = model
+            p.effort = effort
+            return
+        }
+    }
+    state.prefs.push(Pref {
+        kind: pref.kind.clone(), key: pref.key.clone(), agent: pref.agent.clone(),
+        model: merged("", pref.model), effort: merged("", pref.effort),
+    })
+}

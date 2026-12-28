@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stand-in for the `orca` CLI used by tests/cli.sh. Serves core/fixtures and logs mutating calls
+# to $FAKE_ORCA_LOG. Never touches a real Orca.
+fx="$(dirname "$0")/../core/fixtures"
+case "$1 $2" in
+  "bot list") cat "$fx/bots.json" ;;
+  "project list") cat "$fx/projects.json" ;;
+  "repo list") cat "$fx/repos.json" ;;
+  "agent installed") cat "$fx/agents.json" ;;
+  "agent models") cat "$fx/models.json" ;;
+  "bot set"|"agent launch")
+    echo "$*" >> "${FAKE_ORCA_LOG:-/dev/null}"
+    [ -n "$FAKE_ORCA_FAIL" ] && { echo "boom" >&2; exit 1; }
+    echo '{"ok":true}' ;;
+  *) echo "fake-orca: unsupported: $*" >&2; exit 64 ;;
+esac

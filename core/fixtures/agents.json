@@ -1,0 +1,6 @@
+{"ok":true,"result":{"agents":[
+{"id":"opencode","name":"OpenCode","default":false},
+{"id":"opencode2","name":"OpenCode 2","default":false},
+{"id":"kiro","name":"Kiro","default":true},
+{"id":"hermes","name":"Hermes","default":false}
+]}}

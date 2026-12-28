@@ -1,0 +1,81 @@
+namespace bloody_hell
+
+/// Parsed command line: positional `words`, `--key value` options (repeatable) and bare flags.
+pub struct Args {
+    words: Vec<str>,
+    opts: Map<str, Vec<str>>,
+    flags: Set<str>,
+}
+
+fn takes_value(name: str) -> bool {
+    name == "bot" || name == "project" || name == "agent" || name == "provider" || name == "model"
+        || name == "effort" || name == "fixtures" || name == "state" || name == "prompt"
+        || name == "catalog-agent"
+}
+
+fn takes_none(name: str) -> bool {
+    name == "json" || name == "dry-run" || name == "all" || name == "no-validate" || name == "help"
+}
+
+/// Parses `argv` (without the program name). Accepts `--key value` and `--key=value`.
+pub fn parse_args(argv: Vec<str>) -> Args fails { AppError } {
+    let a = Args { words: [], opts: Map.new(), flags: Set.new() }
+    loop (i: u64 = 0) {
+        if i >= argv.len() { break }
+        let w = argv[i]
+        if w == "-h" { a.flags.insert("help"); continue(i + 1) }
+        if !w.starts_with("--") { a.words.push(w.clone()); continue(i + 1) }
+        let body = w[2..w.len()].clone()
+        let eq = body.find("=") ?? std.u64.MAX
+        let name = if eq == std.u64.MAX { body.clone() } else { body[0..eq].clone() }
+        if takes_none(name) {
+            if eq != std.u64.MAX { fail AppError.usage("--$name takes no value") }
+            a.flags.insert(name.clone())
+            continue(i + 1)
+        }
+        if !takes_value(name) { fail AppError.usage("unknown option --$name") }
+        let value = if eq != std.u64.MAX {
+            body[eq + 1..body.len()].clone()
+        } else if i + 1 < argv.len() {
+            argv[i + 1].clone()
+        } else {
+            fail AppError.usage("--$name needs a value")
+        }
+        let step: u64 = if eq != std.u64.MAX { 1 } else { 2 }
+        if a.opts.lookup(name) is .Some(prev) {
+            let joined = prev.clone()
+            joined.push(value.clone())
+            a.opts.insert(name.clone(), joined)
+        } else {
+            a.opts.insert(name.clone(), [value.clone()])
+        }
+        continue(i + step)
+    }
+    a
+}
+
+/// The last value given for `--name`, or `""`.
+pub fn opt(a: Args, name: str) -> str {
+    if a.opts.lookup(name) is .Some(vs) {
+        if vs.len() > 0 { return vs[vs.len() - 1].clone() }
+    }
+    ""
+}
+
+/// Every value of `--name`, with comma-separated values split and empty parts dropped.
+pub fn opt_list(a: Args, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if a.opts.lookup(name) is .Some(vs) {
+        for v in vs {
+            for part in v.split(",") {
+                let t = part.trim()
+                if t != "" { out.push(t.clone()) }
+            }
+        }
+    }
+    out
+}
+
+pub fn flag(a: Args, name: str) -> bool {
+    a.flags.contains(name)
+}

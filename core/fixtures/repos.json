@@ -1,0 +1,4 @@
+{"ok":true,"result":{"repos":[
+{"id":"repo-1","path":"/work/web","displayName":"web"},
+{"id":"repo-2","path":"/work/api","displayName":"api"}
+]}}

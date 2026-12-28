@@ -1,0 +1,80 @@
+# bloody-hell
+
+Batch-select the agent, provider and model of many Orca bots and projects at once.
+Written in [Blood](https://github.com/anomalyco/blood) 0.0.25.
+
+- `bloody-hell`: CLI for agents and scripts (`--json`, stable exit codes, `--dry-run`).
+- `bloody-hell-gui`: native window built with Blood's `ui` package (wgpu renderer). Tick bots and
+  projects, pick agent, provider and model, then Preview or Apply.
+
+## How Orca stores this
+
+- **Bots**: `orca bot set --bot NAME [--agent A] [--model ID] [--effort E]` is the only writer.
+  Orca keeps the result in its profile database; the CLI cannot read a bot's saved model back, so
+  bloody-hell remembers what it set in its own state file and shows that.
+- **Projects**: Orca has no per-project model setting. A project's choice is stored in bloody-hell's
+  state file and used by `launch`, which runs `orca agent launch --agent A --model M --worktree path:<checkout>`.
+- **Providers**: a model id is `provider/model` (`alibaba/glm-5.1`). `orca agent models` lists ids for
+  agents that support it (today `opencode`, `omp`). Bots on `opencode2` or `hermes` are validated against
+  the `opencode` catalog and Orca's host does the final check.
+
+## Install
+
+Needs Blood 0.0.25 and Clang 16+ (GUI: Clang 19+, a Vulkan driver, wgpu-native v29 headers and
+`libwgpu_native.so` on the default search paths, plus Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig dev libs).
+
+```sh
+sh tools/install-blood.sh   # optional: downloads the official installer, then runs it
+make                        # bin/bloody-hell and bin/bloody-hell-gui
+make install                # copies both to ~/.local/bin
+```
+
+`make cli` builds only the CLI, which has no GUI or GPU dependency.
+
+## CLI
+
+```sh
+bloody-hell list bots|projects|agents|models|providers [--agent A] [--provider P] [--json]
+bloody-hell set bots     --bot Kirito,Eva --provider alibaba --model glm-5.1 --dry-run --json
+bloody-hell set bots     --all --agent opencode2 --model alibaba/glm-5.1
+bloody-hell set projects --project web,api --agent opencode --model alibaba/glm-5.1
+bloody-hell launch --project web --prompt 'run the tests' --dry-run
+```
+
+Names match case-insensitively on name or id. `--model default` / `--effort default` reset a value.
+`--no-validate` skips the catalog check. `--dry-run` prints the plan and the `orca` commands and changes nothing.
+`--fixtures DIR` reads recorded `orca ... --json` output (`bots.json`, `projects.json`, `repos.json`, `agents.json`,
+`models.json`) and is always read-only. `BLOODY_HELL_ORCA` overrides the `orca` program;
+`--state`/`BLOODY_HELL_STATE` overrides `~/.config/bloody-hell/state.json`.
+
+With `--json` every result has `"ok"`; failures print `{"ok":false,"error":{"code","message","exit"}}`.
+
+| exit | meaning |
+|---|---|
+| 0 | ok |
+| 1 | orca or I/O failure (all actions failed) |
+| 2 | usage error |
+| 3 | bot, project or model not found; the whole batch is refused before anything runs |
+| 4 | some actions applied, some failed |
+
+## GUI
+
+```sh
+bloody-hell-gui [--fixtures DIR] [--state FILE]
+```
+
+Dry-run is on by default. With it on, Apply only prints the plan.
+
+## Tests
+
+```sh
+blood test          # unit tests (core and gui)
+make e2e            # tests/cli.sh: CLI against fixtures and tests/fake-orca; never touches real Orca
+blood check && blood lint
+```
+
+## Limits
+
+- A bot's current model is unknown until it is set through this tool (Orca CLI limitation).
+- Orca refuses `--model` at launch for `opencode2`, `hermes` and `kiro`; bot defaults may still be accepted by `orca bot set`.
+- The GUI has no text input yet (effort is not editable there) and was only smoke-tested: it opens and runs, logic is unit-tested.
