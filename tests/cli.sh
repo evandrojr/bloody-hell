@@ -16,13 +16,13 @@ export BLOODY_HELL_LOG="$tmp/gui.log"
 export BLOODY_HELL_GROUPS="$tmp/groups.json"
 fx="--fixtures $root/core/fixtures --state $tmp/state.json"
 
-out=$("$bh" $fx --json list bots); check "list bots" 0 $?; has "list bots json" '"count":3' "$out"
+out=$("$bh" $fx --json list bots); check "list bots" 0 $?; has "list bots json" '"count":4' "$out"
 out=$("$bh" $fx --json list providers); has "providers" '"name":"alibaba","models":2' "$out"
 out=$("$bh" $fx --json list models --provider deepseek); has "models filter" '"count":1' "$out"
 out=$("$bh" $fx --json list models --agent kiro); has "kiro models" '"id":"kiro/claude-opus-5"' "$out"
 out=$("$bh" $fx --json list models --filter OPUS); has "filter" '"count":1' "$out"
 out=$("$bh" $fx --json list providers); has "kiro provider" '"name":"kiro","models":3' "$out"
-out=$(ORCA_CLI_COMMAND="$root/tests/fake-orca" "$bh" --state $tmp/s.json --json list bots); has "ORCA_CLI_COMMAND" '"count":3' "$out"
+out=$(ORCA_CLI_COMMAND="$root/tests/fake-orca" "$bh" --state $tmp/s.json --json list bots); has "ORCA_CLI_COMMAND" '"count":4' "$out"
 out=$(BLOODY_HELL_ORCA=/nonexistent/orca "$bh" --state $tmp/s.json --json list bots); check "missing orca" 1 $?
 has "real error shown" 'could not run' "$out"
 out=$(BLOODY_HELL_ORCA=/bin/echo "$bh" --state $tmp/s.json --json list bots); check "garbage output" 1 $?
@@ -37,6 +37,18 @@ out=$("$bh" $fx --json set bots --model alibaba/glm-5.1 --dry-run); check "no se
 out=$("$bh" $fx --json set bots --all --model alibaba/glm-5.1); check "fixtures need dry-run" 2 $?
 out=$("$bh" --bogus 2>&1); check "bad option" 2 $?
 
+# mixed agents: validate each bot against its own agent's catalog before applying anything
+out=$("$bh" $fx --json set bots --all --model deepseek/deepseek-chat --dry-run); check "mixed agents refused" 3 $?
+has "mixed refusal names the bot and agent" '`Delta` (agent kiro)' "$out"
+has "mixed refusal says nothing changed" 'Nothing was changed' "$out"
+out=$("$bh" $fx --json set bots --all --model deepseek/deepseek-chat --skip-incompatible --dry-run); check "mixed skip" 0 $?
+has "skipped counted" '"skipped":1' "$out"
+has "skipped action" '"name":"Delta","agent":"kiro","model":"deepseek/deepseek-chat","effort":"","command":[],"local":false,"status":"skipped"' "$out"
+out=$("$bh" $fx --json set bots --bot Alfa --model kiro/auto --skip-incompatible --dry-run); check "nothing fits even with skip" 3 $?
+has "single bot message" 'bot `Alfa` (agent opencode2)' "$out"
+out=$("$bh" $fx set bots --all --model kiro/auto --skip-incompatible --dry-run); has "text report" "3 skipped: incompatible model" "$out"
+out=$("$bh" $fx --json set bots --all --agent kiro --model kiro/auto --dry-run); check "agent override fits all" 0 $?
+
 # real apply path, with a fake orca on the other end
 export KIRO_CLI_COMMAND="$root/tests/fake-kiro"
 export BLOODY_HELL_ORCA="$root/tests/fake-orca" FAKE_ORCA_LOG="$tmp/orca.log"
@@ -44,6 +56,12 @@ st="--state $tmp/apply.json"
 out=$("$bh" $st --json set bots --bot Alfa,Gama --model deepseek/deepseek-chat); check "apply" 0 $?
 has "apply logged" "bot set --bot Alfa --model deepseek/deepseek-chat" "$(cat "$tmp/orca.log")"
 out=$("$bh" $st --json list bots); has "state overlay" '"model":"deepseek/deepseek-chat"' "$out"
+: > "$tmp/orca.log"
+out=$("$bh" $st --json set bots --all --model alibaba/glm-5.1); check "mixed apply refused" 3 $?
+[ ! -s "$tmp/orca.log" ] && echo "ok   refused batch ran nothing" || { echo "FAIL refused batch ran orca"; fail=1; }
+out=$("$bh" $st --json set bots --all --model alibaba/glm-5.1 --skip-incompatible); check "mixed apply with skip" 0 $?
+has "skip applied Alfa" "bot set --bot Alfa --model alibaba/glm-5.1" "$(cat "$tmp/orca.log")"
+case "$(cat "$tmp/orca.log")" in *"--bot Delta"*) echo "FAIL skipped Delta was applied"; fail=1 ;; *) echo "ok   skipped bot was not applied" ;; esac
 out=$("$bh" $st --json set bots --bot Beta --agent kiro --model kiro/claude-opus-5); check "kiro set" 0 $?
 has "kiro native id" "bot set --bot Beta --agent kiro --model claude-opus-5" "$(cat "$tmp/orca.log")"
 out=$("$bh" $st --json set bots --bot Gama --agent kiro --provider kiro); check "kiro auto default" 0 $?

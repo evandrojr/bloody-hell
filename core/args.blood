@@ -15,7 +15,7 @@ fn takes_value(name: str) -> bool {
 }
 
 fn takes_none(name: str) -> bool {
-    name == "json" || name == "dry-run" || name == "all" || name == "no-validate" || name == "help"
+    name == "json" || name == "dry-run" || name == "all" || name == "no-validate" || name == "skip-incompatible" || name == "help"
 }
 
 /// Parses `argv` (without the program name). Accepts `--key value` and `--key=value`.

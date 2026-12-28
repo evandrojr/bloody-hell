@@ -1,5 +1,6 @@
 {"ok":true,"result":{"bots":[
 {"id":"bot-aaaa","name":"Alfa","agent":"opencode2","paused":false,"specialty":"Programa"},
 {"id":"bot-bbbb","name":"Beta","agent":"hermes","paused":false,"specialty":"Cuida do sistema X"},
-{"id":"bot-cccc","name":"Gama","agent":"opencode2","paused":true,"specialty":"Tudo"}
+{"id":"bot-cccc","name":"Gama","agent":"opencode2","paused":true,"specialty":"Tudo"},
+{"id":"bot-dddd","name":"Delta","agent":"kiro","paused":false,"specialty":"Kiro bot"}
 ],"unreachable":[],"clients":[]}}

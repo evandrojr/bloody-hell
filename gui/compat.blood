@@ -1,0 +1,46 @@
+namespace bloody_hell_gui
+
+/// How a chosen model fits the ticked bots and projects: how many can take it and who cannot.
+pub struct Fit {
+    fits: u64,
+    total: u64,
+    bad: Vec<str>,
+}
+
+/// Checks the model chosen in the window against the agent of every ticked target (or the chosen
+/// agent, which overrides them). Nothing is checked until a model is chosen.
+pub fn model_fit(s: Gui) -> Fit needs { std.sys.Env } {
+    let out = Fit { fits: 0, total: 0, bad: [] }
+    if s.model == "" { return out }
+    for r in build_requests(s) {
+        let items = try { bloody_hell.plan_items(s.cat, r)? } catch { bloody_hell.AppError { .. } => [] }
+        for a in items {
+            out.total += 1
+            if a.status == "skipped" { out.bad.push("${a.name} (${if a.agent == "" { "-" } else { a.agent.clone() }})") } else { out.fits += 1 }
+        }
+    }
+    out
+}
+
+/// One line for the window: `""` when everything fits or nothing is chosen.
+pub fn compat_text(model: str, f: Fit) -> str {
+    if f.total == 0 || f.bad.len() == 0 { return "" }
+    let shown: Vec<str> = []
+    for i in 0..f.bad.len() { if i < 6 { shown.push(f.bad[i].clone()) } }
+    let more = if f.bad.len() > 6 { ", +${f.bad.len() - 6} more" } else { "" }
+    "model `$model` fits ${f.fits} of ${f.total} selected; cannot take it: ${std.text.join(shown, ", ")}$more. Switch on `Skip incompatible`, choose an agent that has it, or pick another model."
+}
+
+/// Re-checks the chosen model after the selection, agent or provider changed. A model that none of
+/// the selected targets can take is dropped (with a notice); one that fits only some stays, with
+/// the warning line saying who it does not fit.
+pub fn refresh_compat(mut s: Gui) needs { std.sys.Env } {
+    let f = model_fit(s)
+    if f.total > 0 && f.fits == 0 {
+        s.notice = "model `${s.model}` cleared: none of the ${f.total} selected targets can take it (${std.text.join(f.bad, ", ")})"
+        s.model = ""
+        s.compat = ""
+        return
+    }
+    s.compat = compat_text(s.model, f)
+}

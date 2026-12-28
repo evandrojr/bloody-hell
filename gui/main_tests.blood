@@ -9,7 +9,7 @@ fn fixture_gui() -> Gui needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails
         log_path: "/tmp/bh-test.log",
         groups: bloody_hell.Groups.empty(), groups_path: "/tmp/bh-gui-groups-test/groups.json", groups_error: "",
         group_name: ui.TextField {}, gsel_bots: "", gsel_proj: "", gkind: "bots", glog: "",
-        dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false,
+        dry: true, skip: false, compat: "", effort: "", log: [], panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false,
     }
 }
 
@@ -171,7 +171,7 @@ test "a failed run leaves error text to copy, a clean preview does not" {
 test "the bot filter box narrows the bot list and selection maps to catalog indexes" {
     provide { std.sys.Host } {
         let g = fixture_gui()?
-        assert visible_bots(g).len() == 3
+        assert visible_bots(g).len() == 4
         g.bot_filter.set("GAMA")
         let vb = visible_bots(g)
         assert vb.len() == 1 && vb[0] == 2
@@ -182,7 +182,7 @@ test "the bot filter box narrows the bot list and selection maps to catalog inde
         assert visible_bots(g).len() == 1 && visible_bots(g)[0] == 1
         g.bot_filter.set("")
         set_many(mut g.bots, visible_bots(g), true)
-        assert count_on(g.bots) == 3
+        assert count_on(g.bots) == 4
     }
 }
 
@@ -191,7 +191,7 @@ test "the project filter box is independent of the bot and model filters" {
         let g = fixture_gui()?
         g.proj_filter.set("API")
         assert visible_projects(g).len() == 1
-        assert visible_bots(g).len() == 3
+        assert visible_bots(g).len() == 4
         assert visible_models(g).len() == 7
         g.filter.set("opus")
         assert visible_projects(g).len() == 1
@@ -362,5 +362,66 @@ test "Tab through the project group list does not switch the kind; the kind butt
         assert g.gkind == "projects"
         group_action(mut g, 5)
         assert g.gkind == "bots"
+    }
+}
+
+test "owner scenario: kiro/auto with bots of other agents is flagged, refused by name, and skippable" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.bots[0] = true
+        g.bots[1] = true
+        g.bots[3] = true
+        let provs = visible_providers(g)
+        let kiro_at = loop (i: u64 = 0) {
+            if i >= provs.len() { break 0 }
+            if provs[i].name == "kiro" { break i + 1 }
+            continue(i + 1)
+        }
+        pick_provider(mut g, kiro_at)
+        assert g.model == "kiro/auto"
+        refresh_compat(mut g)
+        assert g.model == "kiro/auto"
+        assert g.compat.contains("fits 1 of 3") && g.compat.contains("Alfa (opencode2)") && g.compat.contains("Beta (hermes)")
+        run_plan(mut g, false)
+        assert error_text(g.log).contains("`Alfa` (agent opencode2)") && error_text(g.log).contains("Nothing was changed")
+        g.skip = true
+        run_plan(mut g, false)
+        assert error_text(g.log) == ""
+        assert g.log[0].contains("2 skipped")
+        let text = std.text.join(g.log, "\n")
+        assert text.contains("[skipped] bot Alfa") && text.contains("[planned] bot Delta")
+    }
+}
+
+test "a model that none of the selected bots can take is dropped when the selection changes" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.model = "kiro/auto"
+        g.provider = "kiro"
+        refresh_compat(mut g)
+        assert g.model == "kiro/auto"
+        g.bots[0] = true
+        g.bots[2] = true
+        refresh_compat(mut g)
+        assert g.model == "" && g.notice.contains("cleared") && g.notice.contains("Alfa (opencode2)")
+        g.bots[3] = true
+        g.model = "kiro/auto"
+        refresh_compat(mut g)
+        assert g.model == "kiro/auto" && g.compat.contains("fits 1 of 3")
+        g.agent = 3
+        g.model = "kiro/auto"
+        refresh_compat(mut g)
+        assert g.compat == "" && g.model == "kiro/auto"
+    }
+}
+
+test "the skip switch is reachable from the action row" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        assert !g.skip
+        g.panel = PANEL_ACTIONS
+        g.cursors[PANEL_ACTIONS] = 8
+        activate(mut g)
+        assert g.skip
     }
 }

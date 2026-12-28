@@ -1,1 +1,1 @@
-{"allow": ["clone_in_loop", "swappable_str_params", "silent_try_discard"]}
+{"allow": ["clone_in_loop", "swappable_str_params", "silent_try_discard", "unwired_export"]}

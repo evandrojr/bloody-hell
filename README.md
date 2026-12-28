@@ -82,6 +82,16 @@ Bots and projects each have their own filter box (substring, case-insensitive) n
 Tab/arrow order. "Copy output" (or Ctrl+C when no text box has a selection) copies the whole output box, "Copy error" only
 when it holds an error, "Copy log path" copies the log file path, which is also shown at the bottom.
 
+## Mixed agents in one batch
+
+Every bot or project is checked against the model catalog of its own agent (`opencode2` and `hermes` use the `opencode`
+catalog, `kiro` its own) before anything runs. If some cannot take the model, the whole batch is refused with exit 3 and a message
+naming each one (`model `kiro/auto` fits 1 of 3 targets; cannot be applied to: bot `Alfa` (agent opencode2), ... Nothing was
+changed`). `--skip-incompatible` (GUI: the "Skip incompatible" switch) applies the compatible ones and reports the rest as
+`skipped` with the reason (`"skipped": N` in `--json`; `--dry-run` shows the same). `--agent X` overrides every target's agent.
+In the GUI the model is re-checked whenever the selection, agent or provider changes: a line under the actions says how many
+selected targets can take it, and a model that none can take is dropped with a notice.
+
 ## Groups
 
 Named groups of bots and of projects, stored in `$BLOODY_HELL_GROUPS`, else `$XDG_CONFIG_HOME/bloody-hell/groups.json`, else

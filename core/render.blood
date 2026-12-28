@@ -22,6 +22,7 @@ pub struct PlanOut {
     command: str,
     dry_run: bool,
     failed: u64,
+    skipped: u64,
     actions: Vec<Action>,
     warnings: Vec<str>,
 }
@@ -84,7 +85,7 @@ pub fn text_providers(ps: Vec<Provider>) -> str {
 pub fn text_plan(p: PlanOut) -> str {
     let out = ""
     let verb = if p.dry_run { "DRY-RUN" } else { "APPLY" }
-    out.push("$verb ${p.command}\n")
+    out.push("$verb ${p.command}${if p.skipped > 0 { " (${p.skipped} skipped: incompatible model)" } else { "" }}\n")
     for a in p.actions {
         let m = if a.model == "" { "-" } else { a.model.clone() }
         out.push("  [${a.status}] ${a.kind} ${a.name}: agent=${a.agent} model=$m effort=${a.effort}\n")

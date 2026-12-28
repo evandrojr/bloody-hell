@@ -102,17 +102,21 @@ fn model_known(models: Vec<ModelInfo>, agent: str, id: str) -> bool {
     false
 }
 
-fn check_model(cat: Catalog, agent: str, model: str, validate: bool) -> str fails { AppError } {
-    if model == "" || model == "default" || !validate { return "" }
+/// `(note, problem)` for `model` on a target running `agent`: `problem` is non-empty when the model
+/// is not in that agent's catalog (an agent without its own catalog is checked against the
+/// `opencode` one, which is what `note` says).
+fn model_check(cat: Catalog, agent: str, model: str, validate: bool) -> (str, str) {
+    if model == "" || model == "default" || !validate { return ("", "") }
     let via = catalog_agent(cat.models, agent, "opencode")
     let listed = false
     for m in cat.models { if m.agent == via { listed = true } }
-    if !listed { return "no model catalog for `$agent`; model not validated" }
+    if !listed { return ("no model catalog for `$agent`; model not validated", "") }
     if !model_known(cat.models, via, model) {
-        fail AppError.not_found("unknown_model", "model `$model` is not in the `$via` catalog (see `list models`)")
+        let who = if agent == "" { "no agent set" } else { "agent `$agent`" }
+        return ("", "model `$model` is not in the `$via` catalog used for $who")
     }
-    if via != agent { return "validated against the `$via` catalog" }
-    ""
+    if via != agent { return ("validated against the `$via` catalog", "") }
+    ("", "")
 }
 
 fn bot_command(bot: Bot, set_agent: str, agent: str, model: str, effort: str) -> Vec<str> needs { std.sys.Env } {
@@ -126,9 +130,33 @@ fn bot_command(bot: Bot, set_agent: str, agent: str, model: str, effort: str) ->
     argv
 }
 
-/// Builds the plan for `req` without touching anything. Every target is validated first, so a bad
-/// model or name fails the whole batch before any change is made.
+/// Builds the plan for `req` without touching anything. Every target is checked against the model
+/// catalog of its own agent first. If some cannot take the model the whole batch is refused, naming
+/// each bot and agent, so nothing is applied half-way.
 pub fn build_plan(cat: Catalog, req: Request) -> Vec<Action> needs { std.sys.Env } fails { AppError } {
+    build_plan_with(cat, req, false)?
+}
+
+/// Like `build_plan`; with `skip` the targets that cannot take the model stay in the plan with
+/// status `skipped` and the reason, and only the others are applied. Still fails when none can.
+pub fn build_plan_with(cat: Catalog, req: Request, skip: bool) -> Vec<Action> needs { std.sys.Env } fails { AppError } {
+    let out = plan_items(cat, req)?
+    let bad: Vec<str> = []
+    let total = out.len()
+    for a in out { if a.status == "skipped" { bad.push("${a.kind} `${a.name}` (agent ${if a.agent == "" { "-" } else { a.agent.clone() }})") } }
+    if bad.len() == 0 { return out }
+    if skip && bad.len() < total { return out }
+    let model = out[0].model.clone()
+    let hint = "pass --agent to switch them to an agent that has it, choose another model, or --skip-incompatible"
+    if total == 1 {
+        fail AppError.not_found("unknown_model", "${out[0].kind} `${out[0].name}` (agent ${out[0].agent}): ${out[0].message}")
+    }
+    fail AppError.not_found("unknown_model", "model `$model` fits ${total - bad.len()} of $total targets; cannot be applied to: ${std.text.join(bad, ", ")}. Nothing was changed; $hint")
+}
+
+/// The plan for `req` with incompatible targets marked `skipped` (never fails on them). Used by
+/// `build_plan_with` and by the GUI to show how well a model fits the selection.
+pub fn plan_items(cat: Catalog, req: Request) -> Vec<Action> needs { std.sys.Env } fails { AppError } {
     if req.agent == "" && req.model == "" && req.effort == "" && req.provider == "" {
         fail AppError.usage("nothing to set: pass --agent, --model, --provider or --effort")
     }
@@ -140,12 +168,13 @@ pub fn build_plan(cat: Catalog, req: Request) -> Vec<Action> needs { std.sys.Env
         for i in picked {
             let b = cat.bots[i]
             let agent = if req.agent != "" { req.agent.clone() } else { b.agent.clone() }
-            let note = check_model(cat, agent, model, req.validate)?
+            let chk = model_check(cat, agent, model, req.validate)
+            let bad = chk.1 != ""
             out.push(Action {
                 kind: "bot", id: b.id.clone(), name: b.name.clone(),
                 agent: agent.clone(), model: model.clone(), effort: req.effort.clone(),
-                command: bot_command(b, req.agent, agent, model, req.effort),
-                local: false, status: "planned", message: note,
+                command: if bad { [] } else { bot_command(b, req.agent, agent, model, req.effort) },
+                local: false, status: if bad { "skipped" } else { "planned" }, message: if bad { chk.1.clone() } else { chk.0.clone() },
             })
         }
     } else {
@@ -154,12 +183,13 @@ pub fn build_plan(cat: Catalog, req: Request) -> Vec<Action> needs { std.sys.Env
         for i in picked {
             let p = cat.projects[i]
             let agent = if req.agent != "" { req.agent.clone() } else { p.agent.clone() }
-            let note = check_model(cat, agent, model, req.validate)?
-            let msg = if note == "" { "saved in bloody-hell state (Orca has no per-project model)" } else { note }
+            let chk = model_check(cat, agent, model, req.validate)
+            let bad = chk.1 != ""
+            let msg = if bad { chk.1.clone() } else if chk.0 == "" { "saved in bloody-hell state (Orca has no per-project model)" } else { chk.0.clone() }
             out.push(Action {
                 kind: "project", id: p.id.clone(), name: p.name.clone(),
                 agent: agent.clone(), model: model.clone(), effort: req.effort.clone(),
-                command: [], local: true, status: "planned", message: msg,
+                command: [], local: true, status: if bad { "skipped" } else { "planned" }, message: msg,
             })
         }
     }
@@ -189,6 +219,7 @@ pub fn launch_command(p: Project, prompt: str) -> Vec<str> needs { std.sys.Env }
 pub fn apply_plan(mut actions: Vec<Action>, mut state: State) -> u64 needs { std.sys.Process } {
     let failed: u64 = 0
     for a in mut actions {
+        if a.status == "skipped" { continue }
         if a.local {
             upsert_pref(mut state, Pref { kind: a.kind.clone(), key: a.id.clone(), agent: a.agent.clone(), model: a.model.clone(), effort: a.effort.clone() })
             a.status = "applied"
@@ -214,5 +245,7 @@ pub fn execute_plan(command: str, warnings: Vec<str>, mut actions: Vec<Action>, 
         failed = apply_plan(mut actions, mut st)
         write_state(sp, st)?
     }
-    PlanOut { ok: failed == 0, command: command.clone(), dry_run: dry, failed, actions: actions.clone(), warnings: warnings.clone() }
+    let skipped: u64 = 0
+    for a in actions { if a.status == "skipped" { skipped += 1 } }
+    PlanOut { ok: failed == 0, command: command.clone(), dry_run: dry, failed, skipped, actions: actions.clone(), warnings: warnings.clone() }
 }

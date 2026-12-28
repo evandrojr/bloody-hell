@@ -23,6 +23,7 @@ options:
   --fixtures DIR    read recorded orca output from DIR instead of calling orca (implies read-only)
   --state FILE      local state (default $$BLOODY_HELL_STATE or ~/.config/bloody-hell/state.json)
   --groups FILE     groups file (default $$BLOODY_HELL_GROUPS or ~/.config/bloody-hell/groups.json)
+  --skip-incompatible  set: skip bots/projects whose agent cannot take the model (reported as skipped) instead of refusing the batch
   --no-validate     skip the model catalog check
   --model default / --effort default   reset to the agent's default
 
@@ -185,6 +186,7 @@ fn group_cmd(a: Args) -> GroupsOut needs { std.sys.Process, std.sys.Fs, std.sys.
 fn set_cmd(a: Args, cat: Catalog, groups: Groups, mut st: State, sp: str) -> PlanOut needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AppError } {
     let what = if a.words.len() > 1 { a.words[1].clone() } else { fail AppError.usage("set what? bots|projects") }
     if what != "bots" && what != "projects" { fail AppError.usage("unknown set target `$what`") }
+    if opt(a, "fixtures") != "" && !flag(a, "dry-run") { fail AppError.usage("--fixtures is read-only: add --dry-run") }
     let kind = if what == "bots" { "bot" } else { "project" }
     let names = opt_list(a, kind)
     let ws = cat.warnings.clone()
@@ -194,7 +196,7 @@ fn set_cmd(a: Args, cat: Catalog, groups: Groups, mut st: State, sp: str) -> Pla
         agent: opt(a, "agent"), provider: opt(a, "provider"), model: opt(a, "model"),
         effort: opt(a, "effort"), validate: !flag(a, "no-validate"),
     }
-    let actions = build_plan(cat, req)?
+    let actions = build_plan_with(cat, req, flag(a, "skip-incompatible"))?
     finish_plan(a, "set $what", ws, mut actions, mut st, sp)?
 }
 
@@ -217,7 +219,7 @@ fn launch_cmd(a: Args, cat: Catalog, groups: Groups) -> PlanOut needs { std.sys.
         let r = try { run_argv(argv)?; "" } catch { e => e.message.clone() }
         if r == "" { act.status = "applied" } else { act.status = "failed"; act.message = r; failed = 1 }
     }
-    PlanOut { ok: failed == 0, command: "launch", dry_run: dry, failed, actions: [act], warnings: ws }
+    PlanOut { ok: failed == 0, command: "launch", dry_run: dry, failed, skipped: 0, actions: [act], warnings: ws }
 }
 
 fn dispatch(a: Args) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { AppError } {
