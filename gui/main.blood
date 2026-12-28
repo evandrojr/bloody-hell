@@ -16,6 +16,7 @@ pub enum Msg {
     Preview,
     Apply,
     Reload,
+    CopyError,
 }
 
 /// Window state. `agent` is 0 for "leave as is", else index + 1 into the agent list. `provider`
@@ -36,6 +37,7 @@ pub struct Gui {
     log: Vec<str>,
     panel: u64,
     cursors: Vec<u64>,
+    notice: str,
 }
 
 fn flags(n: u64) -> Vec<bool> {
@@ -91,6 +93,7 @@ fn build_requests(s: Gui) -> Vec<bloody_hell.Request> {
 /// Builds (and, unless dry-run is on and `apply` is false, runs) the plan, logging the result.
 fn run_plan(mut s: Gui, apply: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     s.log.clear()
+    s.notice = ""
     let reqs = build_requests(s)
     if reqs.len() == 0 { s.log.push("select at least one bot or project"); return }
     let dry = s.dry || !apply
@@ -215,6 +218,13 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
             ui.kit.button(mut v, "apply", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 2, "Apply"), ui.kit.ButtonStyle { kind: .Primary }, theme, Msg.Apply)
             ui.kit.button(mut v, "reload", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 3, "Reload"), ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.Reload)
         }
+        let err = error_text(s.log)
+        if err != "" || s.notice != "" {
+            v.row("err-row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                if err != "" { ui.kit.button(mut v, "copy-err", "Copy error", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.CopyError) }
+                if s.notice != "" { v.label(s.notice.clone()) }
+            }
+        }
         v.scroll("log", ui.Box { gap: 1.0, h: .Fixed { pt: 150.0 } }) { mut v =>
             for i in 0..s.log.len() { v.label(s.log[i].clone()) }
         }
@@ -236,7 +246,7 @@ pub fn main() -> u8 {
         let gui = Gui {
             bots: flags(loaded.bots.len()), projects: flags(loaded.projects.len()),
             cat: loaded, source, state_path: sp, agent: 0, provider: "", model: "", filter: ui.TextField {},
-            dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0],
+            dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0], notice: "",
         }
         provide { ui.WindowHost } {
             ui.app.run("bloody-hell", 1280.0, 720.0, gui, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
@@ -323,5 +333,6 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         Msg.Preview => run_plan(mut s, false),
         Msg.Apply => run_plan(mut s, true),
         Msg.Reload => reload(mut s),
+        Msg.CopyError => s.notice = copy_text(error_text(s.log)),
     }
 }

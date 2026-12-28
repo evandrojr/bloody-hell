@@ -1,0 +1,26 @@
+namespace bloody_hell_gui
+
+test "pick_clipboard prefers wl-copy, then xclip, then xsel" {
+    assert pick_clipboard(["xsel", "xclip", "wl-copy"]) == "wl-copy"
+    assert pick_clipboard(["xsel", "xclip"]) == "xclip -selection clipboard"
+    assert pick_clipboard(["xsel"]) == "xsel --clipboard --input"
+    assert pick_clipboard([]) == ""
+    assert pick_clipboard(["other"]) == ""
+}
+
+test "error_text is empty without errors and the whole log with one" {
+    assert error_text([]) == ""
+    assert error_text(["DRY-RUN set bots", "  [planned] bot A"]) == ""
+    let log: Vec<str> = ["error: no bot named `x`", "second line"]
+    assert error_text(log) == "error: no bot named `x`\nsecond line"
+    assert error_text(["  [failed] bot A: x", "boom"]) != ""
+    assert error_text(["fixtures are read-only: switch on dry-run"]) != ""
+}
+
+test "copy_text reports a missing tool when PATH has none" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Empty } {
+            assert copy_text("x") == "cannot copy: install wl-copy, xclip or xsel"
+        }
+    }
+}

@@ -74,7 +74,8 @@ bloody-hell-gui [--fixtures DIR] [--state FILE]
 The filter box narrows the provider and model lists while you type (case-insensitive substring). Keyboard: Up/Down move the `>` cursor in the focused list, Left/Right or Tab/Shift+Tab change panel
 (`[*]` marks it), Enter toggles a bot or project, picks an agent, provider or model, or presses the
 action under the cursor. Tab reaches the filter box, which keeps taking text. Dry-run is on by default.
-Choosing the kiro provider or agent preselects `kiro/auto`. With it on, Apply only prints the plan.
+Choosing the kiro provider or agent preselects `kiro/auto`.
+When the log holds an error, a "Copy error" button copies the full log text with wl-copy, xclip or xsel (first found on PATH); without any, a short notice says so. With it on, Apply only prints the plan.
 
 ## Tests
 

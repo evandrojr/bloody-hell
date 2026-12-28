@@ -1,0 +1,57 @@
+namespace bloody_hell_gui
+
+/// Clipboard tools in order of preference, with the shell command that reads stdin.
+pub fn clipboard_tools() -> Vec<(str, str)> {
+    [("wl-copy", "wl-copy"), ("xclip", "xclip -selection clipboard"), ("xsel", "xsel --clipboard --input")]
+}
+
+/// The shell command of the first tool in `available`, or `""` when none is installed.
+pub fn pick_clipboard(available: Vec<str>) -> str {
+    for t in clipboard_tools() {
+        if available.contains(t.0) { return t.1.clone() }
+    }
+    ""
+}
+
+pub fn is_error_line(line: str) -> bool {
+    line.starts_with("error") || line.contains("[failed]") || line.contains("failed:")
+        || line.contains("read-only") || line.starts_with("reload failed")
+}
+
+/// The full log text when it holds an error, else `""` (no Copy button).
+pub fn error_text(log: Vec<str>) -> str {
+    let any = false
+    for l in log { if is_error_line(l) { any = true } }
+    if any { std.text.join(log, "\n") } else { "" }
+}
+
+fn on_path(name: str, path: str) -> bool needs { std.sys.Fs } {
+    for dir in path.split(":") {
+        if dir == "" { continue }
+        let found = try { std.sys.Fs.exists(std.path.join(dir, name))? } catch { std.sys.IoError { .. } => false }
+        if found { return true }
+    }
+    false
+}
+
+/// Names from `clipboard_tools` found on `$PATH`.
+pub fn installed_tools() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    let out: Vec<str> = []
+    for t in clipboard_tools() { if on_path(t.0, path) { out.push(t.0.clone()) } }
+    out
+}
+
+/// Copies `text` with wl-copy, xclip or xsel. Returns a short notice for the window.
+pub fn copy_text(text: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let cmd = pick_clipboard(installed_tools())
+    if cmd == "" { return "cannot copy: install wl-copy, xclip or xsel" }
+    let script = "printf '%s' \"$$1\" | $cmd >/dev/null 2>&1"
+    try {
+        let _ = std.sys.Process.run(std.sys.argv_command(["sh", "-c", script, "sh", text.clone()]))?
+        "copied"
+    } catch {
+        std.sys.Nonzero { .. } => "copy failed: $cmd exited with an error",
+        std.sys.IoError { .. } => "copy failed: could not run sh",
+    }
+}

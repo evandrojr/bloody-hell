@@ -6,7 +6,7 @@ fn fixture_gui() -> Gui needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails
     Gui {
         bots: flags(cat.bots.len()), projects: flags(cat.projects.len()),
         cat, source: src, state_path: "/nonexistent/bh-state.json", agent: 0, provider: "", model: "", filter: ui.TextField {},
-        dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0],
+        dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0], notice: "",
     }
 }
 
@@ -147,5 +147,18 @@ test "cursor clamps after the filter shrinks a list" {
         g.cursors[PANEL_MODELS] = 6
         g.filter.set("opus")
         assert cur(g, PANEL_MODELS) == 1
+    }
+}
+
+test "a failed run leaves error text to copy, a clean preview does not" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.bots[0] = true
+        g.model = "alibaba/glm-5.1"
+        run_plan(mut g, false)
+        assert error_text(g.log) == ""
+        g.model = "nope/x"
+        run_plan(mut g, false)
+        assert error_text(g.log).contains("unknown_model") || error_text(g.log).contains("not in the")
     }
 }
