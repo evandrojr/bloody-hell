@@ -75,6 +75,7 @@ pub fn select_projects(projects: Vec<Project>, names: Vec<str>, all: bool) -> Ve
 /// Combines `--provider` and `--model` into one model id (`provider/model`).
 pub fn resolve_model(provider: str, model: str) -> str fails { AppError } {
     if model == "" {
+        if provider == "kiro" { return KIRO_AUTO }
         if provider != "" { fail AppError.usage("--provider needs --model") }
         return ""
     }
@@ -172,8 +173,10 @@ pub fn launch_command(p: Project, prompt: str) -> Vec<str> needs { std.sys.Env }
     let argv = orca_prefix()
     for t in ["agent", "launch", "--agent"] { argv.push(t.clone()) }
     argv.push(p.agent.clone())
-    if p.model != "" && p.model != "default" { argv.push("--model"); argv.push(native_model(p.agent, p.model)) }
-    if p.effort != "" && p.model != "" { argv.push("--effort"); argv.push(p.effort.clone()) }
+    // Orca cannot pass a model to kiro at launch ("Omit --model to run the model from its own config").
+    let can_pick = p.agent != "kiro"
+    if can_pick && p.model != "" && p.model != "default" { argv.push("--model"); argv.push(native_model(p.agent, p.model)) }
+    if can_pick && p.effort != "" && p.model != "" { argv.push("--effort"); argv.push(p.effort.clone()) }
     argv.push("--worktree")
     argv.push("path:${p.path}")
     if prompt != "" { argv.push("--prompt"); argv.push(prompt.clone()) }

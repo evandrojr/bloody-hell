@@ -6,6 +6,13 @@ test "provider_of splits at first slash" {
     assert provider_of("plain") == ""
 }
 
+test "ensure_kiro_auto adds auto once" {
+    let ms: Vec<ModelInfo> = []
+    assert ensure_kiro_auto(mut ms)
+    assert !ensure_kiro_auto(mut ms)
+    assert ms.len() == 1 && ms[0].id == "kiro/auto" && ms[0].is_default
+}
+
 test "providers counts per provider" {
     let ms: Vec<ModelInfo> = []
     ms.push(ModelInfo { agent: "opencode", id: "a/x", provider: "a", label: "", is_default: false })

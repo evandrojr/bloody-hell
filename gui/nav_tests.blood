@@ -1,0 +1,58 @@
+namespace bloody_hell_gui
+
+fn zeros() -> Vec<u64> { [0, 0, 0, 0, 0, 0, 0] }
+
+test "Up and Down move the cursor and stop at the ends" {
+    let cur = zeros()
+    let lens: Vec<u64> = [1, 3, 2, 1, 1, 1, 4]
+    let r = nav_step(PANEL_BOTS, mut cur, lens, NavKey.Down)
+    assert r.panel == PANEL_BOTS && cur[1] == 1
+    nav_step(PANEL_BOTS, mut cur, lens, NavKey.Down)
+    nav_step(PANEL_BOTS, mut cur, lens, NavKey.Down)
+    assert cur[1] == 2
+    nav_step(PANEL_BOTS, mut cur, lens, NavKey.Up)
+    nav_step(PANEL_BOTS, mut cur, lens, NavKey.Up)
+    nav_step(PANEL_BOTS, mut cur, lens, NavKey.Up)
+    assert cur[1] == 0
+}
+
+test "Left, Right and Tab change panel" {
+    let cur = zeros()
+    let lens: Vec<u64> = [1, 3, 2, 1, 1, 1, 4]
+    assert nav_step(PANEL_BOTS, mut cur, lens, NavKey.Right).panel == PANEL_PROJECTS
+    assert nav_step(PANEL_PROJECTS, mut cur, lens, NavKey.Left).panel == PANEL_BOTS
+    assert nav_step(PANEL_FILTER, mut cur, lens, NavKey.Left).panel == PANEL_FILTER
+    assert nav_step(PANEL_ACTIONS, mut cur, lens, NavKey.Right).panel == PANEL_ACTIONS
+    assert nav_step(PANEL_ACTIONS, mut cur, lens, NavKey.Tab).panel == PANEL_FILTER
+    assert nav_step(PANEL_FILTER, mut cur, lens, NavKey.BackTab).panel == PANEL_ACTIONS
+    assert nav_step(PANEL_MODELS, mut cur, lens, NavKey.Tab).panel == PANEL_ACTIONS
+}
+
+test "Enter activates in lists, enters the lists from the filter box, ignores empty lists" {
+    let cur = zeros()
+    let lens: Vec<u64> = [1, 3, 0, 1, 1, 1, 4]
+    let a = nav_step(PANEL_BOTS, mut cur, lens, NavKey.Enter)
+    assert a.activate && a.panel == PANEL_BOTS
+    assert !nav_step(PANEL_PROJECTS, mut cur, lens, NavKey.Enter).activate
+    let f = nav_step(PANEL_FILTER, mut cur, lens, NavKey.Enter)
+    assert !f.activate && f.panel == PANEL_BOTS
+    assert nav_step(PANEL_FILTER, mut cur, lens, NavKey.Down).panel == PANEL_BOTS
+    assert cur[0] == 0
+}
+
+test "an out-of-range panel falls back to the bots list" {
+    let cur = zeros()
+    let lens: Vec<u64> = [1, 3, 2, 1, 1, 1, 4]
+    assert nav_step(99, mut cur, lens, NavKey.Right).panel == PANEL_PROJECTS
+}
+
+test "clamp_cursor and markers" {
+    assert clamp_cursor(5, 3) == 2
+    assert clamp_cursor(5, 0) == 0
+    assert clamp_cursor(1, 3) == 1
+    assert mark_row(PANEL_BOTS, PANEL_BOTS, 2, 2, "x") == "> x"
+    assert mark_row(PANEL_BOTS, PANEL_BOTS, 2, 1, "x") == "  x"
+    assert mark_row(PANEL_MODELS, PANEL_BOTS, 2, 2, "x") == "  x"
+    assert mark_heading(PANEL_BOTS, PANEL_BOTS, "Bots") == "[*] Bots"
+    assert mark_heading(PANEL_AGENTS, PANEL_BOTS, "Bots") == "Bots"
+}

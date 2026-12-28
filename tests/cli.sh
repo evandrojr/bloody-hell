@@ -44,6 +44,9 @@ has "apply logged" "bot set --bot Alfa --model deepseek/deepseek-chat" "$(cat "$
 out=$("$bh" $st --json list bots); has "state overlay" '"model":"deepseek/deepseek-chat"' "$out"
 out=$("$bh" $st --json set bots --bot Beta --agent kiro --model kiro/claude-opus-5); check "kiro set" 0 $?
 has "kiro native id" "bot set --bot Beta --agent kiro --model claude-opus-5" "$(cat "$tmp/orca.log")"
+out=$("$bh" $st --json set bots --bot Gama --agent kiro --provider kiro); check "kiro auto default" 0 $?
+has "kiro auto sent" "bot set --bot Gama --agent kiro --model auto" "$(cat "$tmp/orca.log")"
+out=$("$bh" $fx --json list models --agent kiro --filter auto); has "kiro auto listed" '"id":"kiro/auto"' "$out"
 out=$("$bh" $st --json set projects --project web --agent opencode --model alibaba/glm-5.1); check "project set" 0 $?
 out=$("$bh" $st --json launch --project web --prompt hi --dry-run); check "launch dry-run" 0 $?
 has "launch worktree" 'path:/work/web' "$out"

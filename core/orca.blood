@@ -116,6 +116,7 @@ pub fn load_catalog(src: Source, state: State) -> Catalog needs { std.sys.Proces
             std.json.Bad { .. } => warnings.push("kiro models: unexpected output from kiro-cli: ${kiro_raw.trim()}")
         }
     }
+    if ensure_kiro_auto(mut models) { warnings.push("kiro/auto added without kiro-cli's list") }
     for p in mut projects {
         for r in repos {
             if r.0 == p.repo_id { p.path = r.1.clone() }

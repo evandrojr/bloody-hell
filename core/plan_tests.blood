@@ -98,6 +98,24 @@ test "kiro models are listed and sent to orca without the prefix" {
     }
 }
 
+test "provider kiro alone means kiro/auto, and kiro launches carry no model" {
+    assert resolve_model("kiro", "")? == "kiro/auto"
+    assert resolve_model("kiro", "auto")? == "kiro/auto"
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        let r = Request { kind: "bot", names: ["Beta"], all: false, agent: "kiro", provider: "kiro", model: "", effort: "", validate: true }
+        let plan = build_plan(cat, r)?
+        assert plan[0].model == "kiro/auto"
+        assert plan[0].command.contains("auto") && !plan[0].command.contains("kiro/auto")
+        let p = cat.projects[0].clone()
+        p.agent = "kiro"
+        p.model = "kiro/auto"
+        let argv = launch_command(p, "")?
+        assert !argv.contains("--model")
+        assert argv.contains("kiro")
+    }
+}
+
 test "apply runs orca commands through the Process layer and records state" {
     provide { std.sys.Host } {
         let cat = fixture_catalog()?

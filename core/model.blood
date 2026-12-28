@@ -117,6 +117,16 @@ fn find_provider(ps: Vec<Provider>, name: str) -> u64 {
     }
 }
 
+pub const KIRO_AUTO: str = "kiro/auto"
+
+/// Makes sure `kiro/auto` (the model the owner always runs kiro on) is in `models`, even when
+/// kiro-cli could not be asked. Returns true when it had to be added.
+pub fn ensure_kiro_auto(mut models: Vec<ModelInfo>) -> bool {
+    for m in models { if m.id == KIRO_AUTO { return false } }
+    models.push(ModelInfo { agent: "kiro", id: KIRO_AUTO, provider: "kiro", label: "auto", is_default: true })
+    true
+}
+
 /// Case-insensitive substring match; an empty (or all-space) `needle` matches everything.
 pub fn matches_filter(hay: str, needle: str) -> bool {
     let n = std.text.ascii_lower_str(needle.trim())

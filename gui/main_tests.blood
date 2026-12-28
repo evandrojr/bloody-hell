@@ -6,7 +6,7 @@ fn fixture_gui() -> Gui needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails
     Gui {
         bots: flags(cat.bots.len()), projects: flags(cat.projects.len()),
         cat, source: src, state_path: "/nonexistent/bh-state.json", agent: 0, provider: "", model: "", filter: ui.TextField {},
-        dry: true, effort: "", log: [],
+        dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0],
     }
 }
 
@@ -86,5 +86,66 @@ test "picking by visible index stores the provider name and model id" {
         assert g.model == "deepseek/deepseek-chat"
         g.filter.set("")
         assert g.model == "deepseek/deepseek-chat"
+    }
+}
+
+test "arrow keys move the cursor and Enter toggles the bot under it" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        assert g.panel == PANEL_BOTS
+        let d = handle_nav(mut g, NavKey.Down)
+        assert !d.activate && g.cursors[PANEL_BOTS] == 1
+        let e = handle_nav(mut g, NavKey.Enter)
+        assert e.activate
+        activate(mut g)
+        assert g.bots[1] && !g.bots[0]
+        handle_nav(mut g, NavKey.Right)
+        assert g.panel == PANEL_PROJECTS
+        handle_nav(mut g, NavKey.Enter)
+        activate(mut g)
+        assert g.projects[0]
+    }
+}
+
+test "keyboard picks a provider and a model, and the action row toggles dry-run" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.panel = PANEL_PROVIDERS
+        handle_nav(mut g, NavKey.Down)
+        activate(mut g)
+        assert g.provider == "alibaba"
+        g.panel = PANEL_MODELS
+        handle_nav(mut g, NavKey.Down)
+        activate(mut g)
+        assert g.model == "alibaba/glm-5.1"
+        g.panel = PANEL_ACTIONS
+        activate(mut g)
+        assert !g.dry
+    }
+}
+
+test "choosing kiro preselects kiro/auto" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.filter.set("kiro")
+        let provs = visible_providers(g)
+        assert provs.len() == 1 && provs[0].name == "kiro"
+        pick_provider(mut g, 1)
+        assert g.model == "kiro/auto"
+        let h = fixture_gui()?
+        pick_agent(mut h, 3)
+        assert h.provider == "kiro" && h.model == "kiro/auto"
+        h.model = ""
+        pick_provider(mut h, 0)
+        assert h.model == ""
+    }
+}
+
+test "cursor clamps after the filter shrinks a list" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.cursors[PANEL_MODELS] = 6
+        g.filter.set("opus")
+        assert cur(g, PANEL_MODELS) == 1
     }
 }

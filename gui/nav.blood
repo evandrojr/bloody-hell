@@ -1,0 +1,63 @@
+namespace bloody_hell_gui
+
+/// Panels in focus order: the filter box, the five lists, and the action buttons.
+pub const PANEL_FILTER: u64 = 0
+pub const PANEL_BOTS: u64 = 1
+pub const PANEL_PROJECTS: u64 = 2
+pub const PANEL_AGENTS: u64 = 3
+pub const PANEL_PROVIDERS: u64 = 4
+pub const PANEL_MODELS: u64 = 5
+pub const PANEL_ACTIONS: u64 = 6
+pub const PANELS: u64 = 7
+
+/// A navigation key, independent of the ui toolkit.
+@derive(Copy, Eq, Show)
+pub enum NavKey { Up, Down, Left, Right, Tab, BackTab, Enter }
+
+/// The outcome of one key: the panel that has focus now and whether Enter should activate the row
+/// under the cursor of that panel.
+@derive(Copy, Eq, Show)
+pub struct NavOutcome { panel: u64, activate: bool }
+
+/// Moves the focus or a cursor. `cursors` has one entry per panel and `lens` the row count of
+/// each panel (the filter box counts as 1). Up and Down move the cursor of the focused list and
+/// stop at its ends; Down in the filter box enters the bots list. Left, Right and Tab change
+/// panel (Tab wraps); Enter in the filter box enters the bots list, elsewhere it activates.
+pub fn nav_step(panel: u64, mut cursors: Vec<u64>, lens: Vec<u64>, key: NavKey) -> NavOutcome {
+    let p = if panel < PANELS { panel } else { PANEL_BOTS }
+    match key {
+        NavKey.Tab => NavOutcome { panel: (p + 1) % PANELS, activate: false },
+        NavKey.BackTab => NavOutcome { panel: (p + PANELS - 1) % PANELS, activate: false },
+        NavKey.Left => NavOutcome { panel: if p == 0 { 0 } else { p - 1 }, activate: false },
+        NavKey.Right => NavOutcome { panel: if p + 1 >= PANELS { p } else { p + 1 }, activate: false },
+        NavKey.Up => {
+            if p != PANEL_FILTER && cursors[p] > 0 { cursors[p] -= 1 }
+            NavOutcome { panel: p, activate: false }
+        },
+        NavKey.Down => {
+            if p == PANEL_FILTER { return NavOutcome { panel: PANEL_BOTS, activate: false } }
+            let n = lens[p]
+            if n > 0 && cursors[p] + 1 < n { cursors[p] += 1 }
+            NavOutcome { panel: p, activate: false }
+        },
+        NavKey.Enter => {
+            if p == PANEL_FILTER { return NavOutcome { panel: PANEL_BOTS, activate: false } }
+            NavOutcome { panel: p, activate: lens[p] > 0 }
+        },
+    }
+}
+
+/// `cursor` kept inside a list of `len` rows.
+pub fn clamp_cursor(cursor: u64, len: u64) -> u64 {
+    if len == 0 { 0 } else if cursor >= len { len - 1 } else { cursor }
+}
+
+/// Row text with a `> ` marker when this row has the keyboard cursor in the focused panel.
+pub fn mark_row(focused_panel: u64, panel: u64, cursor: u64, row: u64, text: str) -> str {
+    if focused_panel == panel && cursor == row { "> $text" } else { "  $text" }
+}
+
+/// Heading text with a `[*]` marker for the focused panel.
+pub fn mark_heading(focused_panel: u64, panel: u64, text: str) -> str {
+    if focused_panel == panel { "[*] $text" } else { text.clone() }
+}

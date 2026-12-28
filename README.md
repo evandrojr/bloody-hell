@@ -17,6 +17,10 @@ Written in [Blood](https://github.com/anomalyco/blood) 0.0.25.
 - **kiro models**: Orca cannot list them (`orca agent models --agent kiro` is unsupported), so they come from
   `kiro-cli chat --list-models --format json` (`KIRO_CLI_COMMAND` overrides the program). They appear as
   provider `kiro`, ids `kiro/<model_id>`; the `kiro/` prefix is dropped when calling orca.
+- **kiro auto**: `kiro/auto` is always listed (added by bloody-hell if kiro-cli cannot be asked) and
+  `--provider kiro` without `--model` means `kiro/auto`. `orca bot set` receives the bare id `auto`;
+  Orca lists kiro as a valid bot agent and validates the model on the bot's host. `orca agent launch`
+  refuses `--model` for kiro, so `launch` omits it and kiro runs the model from its own config.
 - **Orca command**: `BLOODY_HELL_ORCA`, else `ORCA_CLI_COMMAND` (may include arguments, split on spaces), else `orca`.
 - **Providers**: a model id is `provider/model` (`alibaba/glm-5.1`). `orca agent models` lists ids for
   agents that support it (today `opencode`, `omp`). Bots on `opencode2` or `hermes` are validated against
@@ -67,7 +71,10 @@ With `--json` every result has `"ok"`; failures print `{"ok":false,"error":{"cod
 bloody-hell-gui [--fixtures DIR] [--state FILE]
 ```
 
-The filter box narrows the provider and model lists while you type (case-insensitive substring). Dry-run is on by default. With it on, Apply only prints the plan.
+The filter box narrows the provider and model lists while you type (case-insensitive substring). Keyboard: Up/Down move the `>` cursor in the focused list, Left/Right or Tab/Shift+Tab change panel
+(`[*]` marks it), Enter toggles a bot or project, picks an agent, provider or model, or presses the
+action under the cursor. Tab reaches the filter box, which keeps taking text. Dry-run is on by default.
+Choosing the kiro provider or agent preselects `kiro/auto`. With it on, Apply only prints the plan.
 
 ## Tests
 

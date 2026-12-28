@@ -11,6 +11,7 @@ pub enum Msg {
     PickProvider { i: u64 },
     PickModel { i: u64 },
     Filter { change: ui.FieldChange },
+    Nav { key: NavKey },
     ToggleDry,
     Preview,
     Apply,
@@ -33,6 +34,8 @@ pub struct Gui {
     dry: bool,
     effort: str,
     log: Vec<str>,
+    panel: u64,
+    cursors: Vec<u64>,
 }
 
 fn flags(n: u64) -> Vec<bool> {
@@ -120,16 +123,38 @@ fn check(on: bool) -> ui.kit.CheckState {
     if on { ui.kit.CheckState.Checked } else { ui.kit.CheckState.Unchecked }
 }
 
+/// Row count of each panel, in panel order (lists count their "keep current" row).
+fn panel_lens(s: Gui) -> Vec<u64> {
+    [1, s.cat.bots.len(), s.cat.projects.len(), s.cat.agents.len() + 1,
+     visible_providers(s).len() + 1, visible_models(s).len() + 1, 4]
+}
+
+fn cur(s: Gui, panel: u64) -> u64 {
+    clamp_cursor(s.cursors[panel], panel_lens(s)[panel])
+}
+
+fn bind_nav(mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Nav { key: NavKey.Up })
+    v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Nav { key: NavKey.Down })
+    v.key(ui.KeyIn.Left, ui.Mods {}, Msg.Nav { key: NavKey.Left })
+    v.key(ui.KeyIn.Right, ui.Mods {}, Msg.Nav { key: NavKey.Right })
+    v.key(ui.KeyIn.Tab, ui.Mods {}, Msg.Nav { key: NavKey.Tab })
+    v.key(ui.KeyIn.Tab, ui.Mods { shift: true }, Msg.Nav { key: NavKey.BackTab })
+    v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Nav { key: NavKey.Enter })
+}
+
 fn draw(s: Gui, mut v: ui.View<Msg>) {
     let theme = ui.tokens.Theme.Dark
     let provs = visible_providers(s)
     let models = visible_models(s)
+    let fp = s.panel
     v.col("root", ui.Box { gap: 10.0, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
+        bind_nav(mut v)
         ui.kit.section_heading(mut v, "title", "bloody-hell: batch model and provider selection for Orca", theme)
-        ui.kit.field(mut v, "filter", "Filter providers and models", s.filter, theme, { move c => Msg.Filter { change: c } })
+        ui.kit.field(mut v, "filter", mark_heading(fp, PANEL_FILTER, "Filter providers and models"), s.filter, theme, { move c => Msg.Filter { change: c } })
         v.row("cols", ui.Box { gap: 12.0, h: .Fill }) { mut v =>
             v.col("bots", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-                ui.kit.section_heading(mut v, "bots-h", "Bots (${count_on(s.bots)}/${s.cat.bots.len()})", theme)
+                ui.kit.section_heading(mut v, "bots-h", mark_heading(fp, PANEL_BOTS, "Bots (${count_on(s.bots)}/${s.cat.bots.len()})"), theme)
                 v.row("bots-b", ui.Box { gap: 6.0 }) { mut v =>
                     ui.kit.button(mut v, "bots-all", "All", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.BotsAll)
                     ui.kit.button(mut v, "bots-none", "None", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.BotsNone)
@@ -138,12 +163,12 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
                     for i in 0..s.cat.bots.len() {
                         let b = s.cat.bots[i]
                         let m = if b.model == "" { "default model" } else { b.model.clone() }
-                        ui.kit.checkbox(mut v, "bot$i", "${b.name}  [${b.agent}] $m", check(s.bots[i]), Msg.ToggleBot { i }, theme)
+                        ui.kit.checkbox(mut v, "bot$i", mark_row(fp, PANEL_BOTS, cur(s, PANEL_BOTS), i, "${b.name}  [${b.agent}] $m"), check(s.bots[i]), Msg.ToggleBot { i }, theme)
                     }
                 }
             }
             v.col("projects", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-                ui.kit.section_heading(mut v, "proj-h", "Projects (${count_on(s.projects)}/${s.cat.projects.len()})", theme)
+                ui.kit.section_heading(mut v, "proj-h", mark_heading(fp, PANEL_PROJECTS, "Projects (${count_on(s.projects)}/${s.cat.projects.len()})"), theme)
                 v.row("proj-b", ui.Box { gap: 6.0 }) { mut v =>
                     ui.kit.button(mut v, "proj-all", "All", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.ProjectsAll)
                     ui.kit.button(mut v, "proj-none", "None", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.ProjectsNone)
@@ -152,43 +177,43 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
                     for i in 0..s.cat.projects.len() {
                         let p = s.cat.projects[i]
                         let m = if p.model == "" { "default model" } else { p.model.clone() }
-                        ui.kit.checkbox(mut v, "proj$i", "${p.name}  $m", check(s.projects[i]), Msg.ToggleProject { i }, theme)
+                        ui.kit.checkbox(mut v, "proj$i", mark_row(fp, PANEL_PROJECTS, cur(s, PANEL_PROJECTS), i, "${p.name}  $m"), check(s.projects[i]), Msg.ToggleProject { i }, theme)
                     }
                 }
             }
             v.col("agents", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-                ui.kit.section_heading(mut v, "agent-h", "Agent", theme)
+                ui.kit.section_heading(mut v, "agent-h", mark_heading(fp, PANEL_AGENTS, "Agent"), theme)
                 v.scroll("agent-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
-                    ui.kit.radio_row(mut v, "agent-keep", "(keep current)", s.agent == 0, Msg.PickAgent { i: 0 }, theme)
+                    ui.kit.radio_row(mut v, "agent-keep", mark_row(fp, PANEL_AGENTS, cur(s, PANEL_AGENTS), 0, "(keep current)"), s.agent == 0, Msg.PickAgent { i: 0 }, theme)
                     for i in 0..s.cat.agents.len() {
-                        ui.kit.radio_row(mut v, "agent$i", s.cat.agents[i].id.clone(), s.agent == i + 1, Msg.PickAgent { i: i + 1 }, theme)
+                        ui.kit.radio_row(mut v, "agent$i", mark_row(fp, PANEL_AGENTS, cur(s, PANEL_AGENTS), i + 1, s.cat.agents[i].id.clone()), s.agent == i + 1, Msg.PickAgent { i: i + 1 }, theme)
                     }
                 }
             }
             v.col("provs", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-                ui.kit.section_heading(mut v, "prov-h", "Provider", theme)
+                ui.kit.section_heading(mut v, "prov-h", mark_heading(fp, PANEL_PROVIDERS, "Provider"), theme)
                 v.scroll("prov-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
-                    ui.kit.radio_row(mut v, "prov-any", "(any)", s.provider == "", Msg.PickProvider { i: 0 }, theme)
+                    ui.kit.radio_row(mut v, "prov-any", mark_row(fp, PANEL_PROVIDERS, cur(s, PANEL_PROVIDERS), 0, "(any)"), s.provider == "", Msg.PickProvider { i: 0 }, theme)
                     for i in 0..provs.len() {
-                        ui.kit.radio_row(mut v, "prov$i", "${provs[i].name} (${provs[i].models})", s.provider == provs[i].name, Msg.PickProvider { i: i + 1 }, theme)
+                        ui.kit.radio_row(mut v, "prov$i", mark_row(fp, PANEL_PROVIDERS, cur(s, PANEL_PROVIDERS), i + 1, "${provs[i].name} (${provs[i].models})"), s.provider == provs[i].name, Msg.PickProvider { i: i + 1 }, theme)
                     }
                 }
             }
             v.col("models", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-                ui.kit.section_heading(mut v, "model-h", "Model (${models.len()})", theme)
+                ui.kit.section_heading(mut v, "model-h", mark_heading(fp, PANEL_MODELS, "Model (${models.len()})"), theme)
                 v.scroll("model-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
-                    ui.kit.radio_row(mut v, "model-keep", "(keep current)", s.model == "", Msg.PickModel { i: 0 }, theme)
+                    ui.kit.radio_row(mut v, "model-keep", mark_row(fp, PANEL_MODELS, cur(s, PANEL_MODELS), 0, "(keep current)"), s.model == "", Msg.PickModel { i: 0 }, theme)
                     for i in 0..models.len() {
-                        ui.kit.radio_row(mut v, "model$i", models[i].id.clone(), s.model == models[i].id, Msg.PickModel { i: i + 1 }, theme)
+                        ui.kit.radio_row(mut v, "model$i", mark_row(fp, PANEL_MODELS, cur(s, PANEL_MODELS), i + 1, models[i].id.clone()), s.model == models[i].id, Msg.PickModel { i: i + 1 }, theme)
                     }
                 }
             }
         }
         v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            ui.kit.switch(mut v, "dry", "Dry-run", s.dry, Msg.ToggleDry, theme)
-            ui.kit.button(mut v, "preview", "Preview plan", ui.kit.ButtonStyle {}, theme, Msg.Preview)
-            ui.kit.button(mut v, "apply", "Apply", ui.kit.ButtonStyle { kind: .Primary }, theme, Msg.Apply)
-            ui.kit.button(mut v, "reload", "Reload", ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.Reload)
+            ui.kit.switch(mut v, "dry", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 0, "Dry-run"), s.dry, Msg.ToggleDry, theme)
+            ui.kit.button(mut v, "preview", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 1, "Preview plan"), ui.kit.ButtonStyle {}, theme, Msg.Preview)
+            ui.kit.button(mut v, "apply", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 2, "Apply"), ui.kit.ButtonStyle { kind: .Primary }, theme, Msg.Apply)
+            ui.kit.button(mut v, "reload", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 3, "Reload"), ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.Reload)
         }
         v.scroll("log", ui.Box { gap: 1.0, h: .Fixed { pt: 150.0 } }) { mut v =>
             for i in 0..s.log.len() { v.label(s.log[i].clone()) }
@@ -211,7 +236,7 @@ pub fn main() -> u8 {
         let gui = Gui {
             bots: flags(loaded.bots.len()), projects: flags(loaded.projects.len()),
             cat: loaded, source, state_path: sp, agent: 0, provider: "", model: "", filter: ui.TextField {},
-            dry: true, effort: "", log: [],
+            dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0],
         }
         provide { ui.WindowHost } {
             ui.app.run("bloody-hell", 1280.0, 720.0, gui, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
@@ -219,18 +244,63 @@ pub fn main() -> u8 {
     }
 }
 
-fn pick_provider(mut s: Gui, i: u64) {
+fn has_model(s: Gui, id: str) -> bool {
+    for m in s.cat.models { if m.id == id { return true } }
+    false
+}
+
+/// Choosing the kiro provider (or agent) preselects `kiro/auto`, the model kiro is always run on.
+fn preselect_kiro(mut s: Gui) {
+    if has_model(s, bloody_hell.KIRO_AUTO) { s.model = bloody_hell.KIRO_AUTO }
+}
+
+pub fn pick_agent(mut s: Gui, i: u64) {
+    s.agent = i
+    s.model = ""
+    if agent_id(s) == "kiro" {
+        s.provider = "kiro"
+        preselect_kiro(mut s)
+    }
+}
+
+pub fn pick_provider(mut s: Gui, i: u64) {
     let provs = visible_providers(s)
     s.provider = if i > 0 && i <= provs.len() { provs[i - 1].name.clone() } else { "" }
     s.model = ""
+    if s.provider == "kiro" { preselect_kiro(mut s) }
 }
 
-fn pick_model(mut s: Gui, i: u64) {
+pub fn pick_model(mut s: Gui, i: u64) {
     let models = visible_models(s)
     s.model = if i > 0 && i <= models.len() { models[i - 1].id.clone() } else { "" }
 }
 
-fn on(mut s: Gui, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+/// Handles one navigation key on the window state.
+pub fn handle_nav(mut s: Gui, key: NavKey) -> NavOutcome {
+    let lens = panel_lens(s)
+    for p in 0..PANELS { s.cursors[p] = clamp_cursor(s.cursors[p], lens[p]) }
+    let out = nav_step(s.panel, mut s.cursors, lens, key)
+    s.panel = out.panel
+    out
+}
+
+/// Enter on the row under the cursor of the focused panel.
+pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let c = cur(s, s.panel)
+    if s.panel == PANEL_BOTS { s.bots[c] = !s.bots[c] }
+    else if s.panel == PANEL_PROJECTS { s.projects[c] = !s.projects[c] }
+    else if s.panel == PANEL_AGENTS { pick_agent(mut s, c) }
+    else if s.panel == PANEL_PROVIDERS { pick_provider(mut s, c) }
+    else if s.panel == PANEL_MODELS { pick_model(mut s, c) }
+    else if s.panel == PANEL_ACTIONS {
+        if c == 0 { s.dry = !s.dry }
+        else if c == 1 { run_plan(mut s, false) }
+        else if c == 2 { run_plan(mut s, true) }
+        else { reload(mut s) }
+    }
+}
+
+fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     match move msg {
         Msg.ToggleBot { i } => s.bots[i] = !s.bots[i],
         Msg.ToggleProject { i } => s.projects[i] = !s.projects[i],
@@ -238,9 +308,16 @@ fn on(mut s: Gui, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Proces
         Msg.BotsNone => set_all(mut s.bots, false),
         Msg.ProjectsAll => set_all(mut s.projects, true),
         Msg.ProjectsNone => set_all(mut s.projects, false),
-        Msg.PickAgent { i } => { s.agent = i; s.model = "" },
+        Msg.PickAgent { i } => pick_agent(mut s, i),
         Msg.PickProvider { i } => pick_provider(mut s, i),
         Msg.PickModel { i } => pick_model(mut s, i),
+        Msg.Nav { key } => {
+            let was = s.panel
+            let out = handle_nav(mut s, key)
+            if out.activate { activate(mut s) }
+            if s.panel == PANEL_FILTER && was != PANEL_FILTER { cmds.focus(ui.key("filter")) }
+            if s.panel != PANEL_FILTER && was == PANEL_FILTER { cmds.focus(ui.key("root")) }
+        },
         Msg.Filter { change } => { let _ = s.filter.apply_change(change) },
         Msg.ToggleDry => s.dry = !s.dry,
         Msg.Preview => run_plan(mut s, false),
