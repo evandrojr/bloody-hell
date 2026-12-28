@@ -73,7 +73,7 @@ bloody-hell-gui [--fixtures DIR] [--state FILE]
 
 The filter box narrows the provider and model lists while you type (case-insensitive substring). Keyboard: Up/Down move the `>` cursor in the focused list, Left/Right or Tab/Shift+Tab change panel
 (`[*]` marks it), Enter toggles a bot or project, picks an agent, provider or model, or presses the
-action under the cursor. Tab reaches the filter box, which keeps taking text. Dry-run is on by default.
+action under the cursor. Tab reaches the filter box, which keeps taking text. The GUI starts in REAL mode (Apply runs orca); the "Dry-run" switch turns it off, and a coloured badge at the top always says `MODE: REAL` or `MODE: DRY-RUN` (with `--fixtures` it is always dry-run).
 Choosing the kiro provider or agent preselects `kiro/auto`.
 The top bar and the action row have Minimize and Close. Close quits (`cmds.quit()`). `ui` has no minimize call, so Minimize
 works by session: X11 uses `xdotool`; GNOME on Wayland binds `<Super>h` for about half a second, presses it through
@@ -81,6 +81,14 @@ works by session: X11 uses `xdotool`; GNOME on Wayland binds `<Super>h` for abou
 Bots and projects each have their own filter box (substring, case-insensitive) next to the provider/model filter; all three are in the
 Tab/arrow order. "Copy output" (or Ctrl+C when no text box has a selection) copies the whole output box, "Copy error" only
 when it holds an error, "Copy log path" copies the log file path, which is also shown at the bottom.
+
+## What "applied" means
+
+Each `orca bot set` runs to completion, one after the other. An action is `applied` only when orca exits 0 and the JSON it
+prints shows the agent and model that were asked for. A nonzero exit is `failed` (with orca's stderr as the reason), a success
+answer with another agent/model is `diverged` (counted as failed), and exit 0 without readable JSON is `unverified`. Every action is
+logged with its command, exit code, duration, what orca confirmed and the first 300 bytes of its output, followed by a summary
+(`N applied, M failed`). After a real run the GUI reloads `orca bot list` and flags any bot that shows a different agent.
 
 ## Mixed agents in one batch
 

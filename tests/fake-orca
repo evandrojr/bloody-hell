@@ -1,16 +1,86 @@
-#!/bin/sh
-# Stand-in for the `orca` CLI used by tests/cli.sh. Serves core/fixtures and logs mutating calls
-# to $FAKE_ORCA_LOG. Never touches a real Orca.
-fx="$(dirname "$0")/../core/fixtures"
-case "$1 $2" in
-  "bot list") cat "$fx/bots.json" ;;
-  "project list") cat "$fx/projects.json" ;;
-  "repo list") cat "$fx/repos.json" ;;
-  "agent installed") cat "$fx/agents.json" ;;
-  "agent models") cat "$fx/models.json" ;;
-  "bot set"|"agent launch")
-    echo "$*" >> "${FAKE_ORCA_LOG:-/dev/null}"
-    [ -n "$FAKE_ORCA_FAIL" ] && { echo "boom" >&2; exit 1; }
-    echo '{"ok":true}' ;;
-  *) echo "fake-orca: unsupported: $*" >&2; exit 64 ;;
-esac
+#!/usr/bin/env python3
+"""Stand-in for the `orca` CLI used by tests/cli.sh. Serves core/fixtures, applies `bot set`
+to a small state file ($FAKE_ORCA_STATE) so `bot list` reflects it like the real thing, and logs
+mutating calls to $FAKE_ORCA_LOG. Never touches a real Orca.
+
+FAKE_ORCA_FAIL=1   `bot set`/`agent launch` exit 1 with an error on stderr
+FAKE_ORCA_NOOP=1   `bot set` exits 0 and prints success but changes nothing (a lying orca)
+FAKE_ORCA_LIST_STALE=1  `bot list` ignores what `bot set` saved (the set answer and the list disagree)
+"""
+import json, os, sys, time
+
+fx = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "core", "fixtures")
+a = sys.argv[1:]
+key = " ".join(a[:2])
+
+def load(name):
+    with open(os.path.join(fx, name + ".json")) as f:
+        return json.load(f)
+
+state_path = os.environ.get("FAKE_ORCA_STATE", "")
+def read_state():
+    if state_path and os.path.exists(state_path):
+        with open(state_path) as f:
+            text = f.read().strip()
+        return json.loads(text) if text else {}
+    return {}
+
+def flag(name):
+    return a[a.index("--" + name) + 1] if "--" + name in a else None
+
+if key == "bot list":
+    d = load("bots")
+    st = {} if os.environ.get("FAKE_ORCA_LIST_STALE") else read_state()
+    for b in d["result"]["bots"]:
+        if b["name"] in st:
+            b["agent"] = st[b["name"]]["agent"]
+    json.dump(d, sys.stdout)
+elif key == "project list":
+    json.dump(load("projects"), sys.stdout)
+elif key == "repo list":
+    json.dump(load("repos"), sys.stdout)
+elif key == "agent installed":
+    json.dump(load("agents"), sys.stdout)
+elif key == "agent models":
+    json.dump(load("models"), sys.stdout)
+elif key in ("bot set", "agent launch"):
+    with open(os.environ.get("FAKE_ORCA_LOG", os.devnull), "a") as f:
+        f.write(" ".join(a) + "\n")
+    time.sleep(0.02)
+    if os.environ.get("FAKE_ORCA_FAIL"):
+        sys.stderr.write("boom\n")
+        sys.exit(1)
+    if key == "agent launch":
+        print('{"ok":true}')
+        sys.exit(0)
+    name = flag("bot")
+    bots = {b["name"]: b for b in load("bots")["result"]["bots"]}
+    if name not in bots:
+        print(json.dumps({"ok": False, "error": {"code": "invalid_argument", "message": "No bot named %s" % name}}))
+        sys.exit(1)
+    st = read_state()
+    cur = st.get(name, {"agent": bots[name]["agent"], "model": "", "effort": ""})
+    new_agent = flag("agent")
+    if new_agent and new_agent != cur["agent"]:
+        cur = {"agent": new_agent, "model": "", "effort": ""}
+    if flag("model") is not None:
+        cur["model"] = "" if flag("model") == "default" else flag("model")
+    if flag("effort") is not None:
+        cur["effort"] = "" if flag("effort") == "default" else flag("effort")
+    if not os.environ.get("FAKE_ORCA_NOOP") and state_path:
+        st[name] = cur
+        with open(state_path, "w") as f:
+            json.dump(st, f)
+    shown = cur if not os.environ.get("FAKE_ORCA_NOOP") else {"agent": bots[name]["agent"], "model": "", "effort": ""}
+    launch = {}
+    if shown["model"]:
+        launch["model"] = shown["model"]
+    if shown["effort"]:
+        launch["options"] = {"effort": shown["effort"]}
+    bot = {"id": bots[name]["id"], "name": name, "agent": shown["agent"]}
+    if launch:
+        bot["launch"] = launch
+    json.dump({"ok": True, "result": {"bot": bot}}, sys.stdout)
+else:
+    sys.stderr.write("fake-orca: unsupported: %s\n" % " ".join(a))
+    sys.exit(64)

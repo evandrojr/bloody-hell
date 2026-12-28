@@ -46,12 +46,12 @@ has "skipped counted" '"skipped":1' "$out"
 has "skipped action" '"name":"Delta","agent":"kiro","model":"deepseek/deepseek-chat","effort":"","command":[],"local":false,"status":"skipped"' "$out"
 out=$("$bh" $fx --json set bots --bot Alfa --model kiro/auto --skip-incompatible --dry-run); check "nothing fits even with skip" 3 $?
 has "single bot message" 'bot `Alfa` (agent opencode2)' "$out"
-out=$("$bh" $fx set bots --all --model kiro/auto --skip-incompatible --dry-run); has "text report" "3 skipped: incompatible model" "$out"
+out=$("$bh" $fx set bots --all --model kiro/auto --skip-incompatible --dry-run); has "text report" "1 would run, 3 skipped" "$out"
 out=$("$bh" $fx --json set bots --all --agent kiro --model kiro/auto --dry-run); check "agent override fits all" 0 $?
 
 # real apply path, with a fake orca on the other end
 export KIRO_CLI_COMMAND="$root/tests/fake-kiro"
-export BLOODY_HELL_ORCA="$root/tests/fake-orca" FAKE_ORCA_LOG="$tmp/orca.log"
+export BLOODY_HELL_ORCA="$root/tests/fake-orca" FAKE_ORCA_LOG="$tmp/orca.log" FAKE_ORCA_STATE="$tmp/fake-orca-state.json"
 st="--state $tmp/apply.json"
 out=$("$bh" $st --json set bots --bot Alfa,Gama --model deepseek/deepseek-chat); check "apply" 0 $?
 has "apply logged" "bot set --bot Alfa --model deepseek/deepseek-chat" "$(cat "$tmp/orca.log")"
@@ -81,6 +81,25 @@ has "log has cli set" "INFO cli set bots bot Alfa applied" "$(cat "$tmp/gui.log"
 has "log has failure" "ERROR cli set bots bot Alfa failed" "$(cat "$tmp/gui.log")"
 has "log timestamp" "T" "$(head -1 "$tmp/gui.log")"
 out=$(XDG_STATE_HOME="$tmp/xdg" BLOODY_HELL_LOG= "$bh" log-path); has "xdg state" "$tmp/xdg/bloody-hell/gui.log" "$out"
+
+# real runs: each command is awaited; status comes from the exit code and orca's JSON answer
+export FAKE_ORCA_STATE="$tmp/fake-orca-state2.json"
+out=$("$bh" --state $tmp/r.json --json set bots --bot Alfa --model deepseek/deepseek-chat); check "real apply" 0 $?
+has "real apply exit recorded" '"status":"applied","message":"validated against the `opencode` catalog","exit":"0"' "$out"
+has "real apply verified" 'model `deepseek/deepseek-chat` confirmed' "$out"
+has "real apply counts" '"applied":1' "$out"
+has "log has exit and ms" "INFO cli set bots bot Alfa applied exit=0 ms=" "$(cat "$tmp/gui.log")"
+has "log has out" 'out="{' "$(cat "$tmp/gui.log")"
+out=$("$bh" --state $tmp/r.json set bots --bot Alfa,Gama --model deepseek/deepseek-chat); has "text summary" "=> 2 applied, 0 failed" "$out"
+out=$(FAKE_ORCA_FAIL=1 "$bh" --state $tmp/r.json --json set bots --bot Alfa --model deepseek/deepseek-chat); check "real failure" 1 $?
+has "failure reason" '"status":"failed","message":"boom","exit":"1"' "$out"
+case "$out" in *'"status":"applied"'*) echo "FAIL failed run shown as applied"; fail=1 ;; *) echo "ok   failed run never shown as applied" ;; esac
+out=$(FAKE_ORCA_NOOP=1 "$bh" --state $tmp/r.json --json set bots --bot Beta --model alibaba/glm-5.1); check "lying orca" 1 $?
+has "diverged status" '"status":"diverged"' "$out"
+has "diverged reason" 'model is `default`, expected `alibaba/glm-5.1`' "$out"
+out=$("$bh" --state $tmp/r.json --json set bots --bot Gama --model nope/zzz --no-validate); check "no-validate passes the model to orca" 0 $?
+out=$("$bh" --state $tmp/r.json --json set bots --bot Gama --agent kiro --model kiro/auto); check "agent switch" 0 $?
+out=$("$bh" --state $tmp/r.json --json list bots); has "bot list reflects set" '"name":"Gama","agent":"kiro"' "$out"
 
 # groups (own file; fixtures catalog; nothing touches Orca)
 out=$("$bh" $fx --json group list); check "group list empty" 0 $?; has "group list empty json" '"groups":[]' "$out"

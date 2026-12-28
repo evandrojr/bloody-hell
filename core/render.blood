@@ -23,6 +23,8 @@ pub struct PlanOut {
     dry_run: bool,
     failed: u64,
     skipped: u64,
+    applied: u64,
+    diverged: u64,
     actions: Vec<Action>,
     warnings: Vec<str>,
 }
@@ -82,16 +84,27 @@ pub fn text_providers(ps: Vec<Provider>) -> str {
     out
 }
 
+/// One line saying what really happened: `3 applied, 1 failed (1 diverged), 2 skipped`.
+pub fn plan_summary(p: PlanOut) -> str {
+    if p.dry_run { return "dry-run: nothing was changed (${p.actions.len() - p.skipped} would run, ${p.skipped} skipped)" }
+    let out = "${p.applied} applied, ${p.failed} failed"
+    if p.diverged > 0 { out.push(" (${p.diverged} diverged from what orca reports)") }
+    if p.skipped > 0 { out.push(", ${p.skipped} skipped") }
+    out
+}
+
 pub fn text_plan(p: PlanOut) -> str {
     let out = ""
-    let verb = if p.dry_run { "DRY-RUN" } else { "APPLY" }
-    out.push("$verb ${p.command}${if p.skipped > 0 { " (${p.skipped} skipped: incompatible model)" } else { "" }}\n")
+    let verb = if p.dry_run { "DRY-RUN" } else { "APPLY (REAL)" }
+    out.push("$verb ${p.command}\n")
     for a in p.actions {
         let m = if a.model == "" { "-" } else { a.model.clone() }
         out.push("  [${a.status}] ${a.kind} ${a.name}: agent=${a.agent} model=$m effort=${a.effort}\n")
         if a.command.len() > 0 { out.push("      ${std.text.join(a.command, " ")}\n") }
+        if a.exit != "" && a.exit != "-" { out.push("      exit ${a.exit} in ${a.ms} ms${if a.verify != "" { "; ${a.verify}" } else { "" }}\n") }
         if a.message != "" { out.push("      ${a.message}\n") }
     }
+    out.push("  => ${plan_summary(p)}\n")
     out
 }
 

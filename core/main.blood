@@ -216,10 +216,17 @@ fn launch_cmd(a: Args, cat: Catalog, groups: Groups) -> PlanOut needs { std.sys.
     if opt(a, "fixtures") != "" && !dry { fail AppError.usage("--fixtures is read-only: add --dry-run") }
     let failed: u64 = 0
     if !dry {
-        let r = try { run_argv(argv)?; "" } catch { e => e.message.clone() }
-        if r == "" { act.status = "applied" } else { act.status = "failed"; act.message = r; failed = 1 }
+        let r = try { run_capture(argv)? } catch { e => RunResult { ok: false, exit: "not run", stdout: "", stderr: e.message.clone(), ms: 0 } }
+        act.exit = r.exit.clone()
+        act.ms = r.ms
+        act.detail = clip(r.stdout.trim(), 300)
+        if r.ok && r.exit == "0" { act.status = "applied" } else {
+            act.status = "failed"
+            act.message = if r.stderr.trim() != "" { r.stderr.trim().clone() } else { clip(r.stdout.trim(), 300) }
+            failed = 1
+        }
     }
-    PlanOut { ok: failed == 0, command: "launch", dry_run: dry, failed, skipped: 0, actions: [act], warnings: ws }
+    PlanOut { ok: failed == 0, command: "launch", dry_run: dry, failed, skipped: 0, applied: if act.status == "applied" { 1 } else { 0 }, diverged: 0, actions: [act], warnings: ws }
 }
 
 fn dispatch(a: Args) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { AppError } {
@@ -248,11 +255,7 @@ fn dispatch(a: Args) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
     }
     let groups = if a.opts.contains("group") { read_groups(groups_file(a))? } else { Groups.empty() }
     let out = if cmd == "set" { set_cmd(a, cat, groups, mut st, sp)? } else { launch_cmd(a, cat, groups)? }
-    for act in out.actions {
-        let lvl = if act.status == "failed" { "ERROR" } else { "INFO" }
-        let dry_tag = if out.dry_run { " (dry-run)" } else { "" }
-        log_line(lvl, "cli ${out.command}$dry_tag ${act.kind} ${act.name} ${act.status} ${std.text.join(act.command, " ")} ${act.message}")
-    }
+    log_actions("cli", out)
     emit(if flag(a, "json") { "${std.json.encode(out)}\n" } else { text_plan(out) })?
     if out.failed == 0 { EXIT_OK } else if out.failed < out.actions.len() { EXIT_PARTIAL } else { EXIT_FAILED }
 }

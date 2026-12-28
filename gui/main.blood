@@ -131,7 +131,7 @@ fn build_requests(s: Gui) -> Vec<bloody_hell.Request> {
 }
 
 /// Builds (and, unless dry-run is on and `apply` is false, runs) the plan, logging the result.
-fn run_plan(mut s: Gui, apply: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+fn run_plan(mut s: Gui, apply: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     s.log.clear()
     s.notice = ""
     let reqs = build_requests(s)
@@ -140,18 +140,41 @@ fn run_plan(mut s: Gui, apply: bool) needs { std.sys.Process, std.sys.Fs, std.sy
     let read_only = match s.source { bloody_hell.Source.Fixture { .. } => true, bloody_hell.Source.Live => false }
     if read_only && !dry { s.log.push("fixtures are read-only: switch on dry-run"); return }
     let st = try { bloody_hell.read_state(s.state_path)? } catch { bloody_hell.AppError { .. } => bloody_hell.State { prefs: [] } }
+    let applied: u64 = 0
+    let failed: u64 = 0
+    let skipped: u64 = 0
+    let expect: Vec<(str, str)> = []
     for r in reqs {
         let label = if r.kind == "bot" { "set bots" } else { "set projects" }
         let outcome = try {
             let actions = bloody_hell.build_plan_with(s.cat, r, s.skip)?
             let out = bloody_hell.execute_plan(label, s.cat.warnings, mut actions, mut st, s.state_path, dry)?
+            if !dry { bloody_hell.log_actions("gui", out) }
+            applied += out.applied
+            failed += out.failed
+            skipped += out.skipped
+            for act in out.actions { if act.kind == "bot" && (act.status == "applied" || act.status == "unverified") { expect.push((act.name.clone(), act.agent.clone())) } }
             bloody_hell.text_plan(out)
         } catch {
-            e => "error: ${e.message}\n"
+            e => { failed += 1; "error: ${e.message}\n" }
         }
         for line in outcome.lines() { s.log.push(line.clone()) }
     }
-    if !dry { reload(mut s) }
+    if !dry {
+        reload(mut s)
+        // Read the bots back from `orca bot list` and flag any that do not show the agent that was set.
+        for e in expect {
+            for b in s.cat.bots {
+                if b.name == e.0 && b.agent != e.1 {
+                    s.log.push("DIVERGED after reload: bot `${e.0}` shows agent `${b.agent}` in `orca bot list`, expected `${e.1}`")
+                    failed += 1
+                }
+            }
+        }
+        s.notice = "MODE REAL: $applied applied, $failed failed${if skipped > 0 { ", $skipped skipped" } else { "" }}${if failed > 0 { " (see the output below)" } else { "" }}"
+    } else {
+        s.notice = "DRY-RUN: nothing was changed"
+    }
 }
 
 fn reload(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
@@ -221,6 +244,7 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
         bind_nav(mut v)
         v.row("titlebar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             ui.kit.section_heading(mut v, "title", "bloody-hell: batch model and provider selection for Orca", theme)
+            ui.kit.badge(mut v, "mode", mode_label(s.dry, is_fixture_source(s.source)), if is_real(s.dry, is_fixture_source(s.source)) { ui.kit.BadgeTone.Danger } else { ui.kit.BadgeTone.Ok }, theme)
             ui.kit.button(mut v, "minimize", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 6, "Minimize"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, theme, Msg.Minimize)
             ui.kit.button(mut v, "close", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 7, "Close"), ui.kit.ButtonStyle { size: .Sm, kind: .Danger }, theme, Msg.Close)
         }
@@ -313,9 +337,9 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
             }
         }
         v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            ui.kit.switch(mut v, "dry", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 0, "Dry-run"), s.dry, Msg.ToggleDry, theme)
+            ui.kit.switch(mut v, "dry", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 0, "Dry-run (on = nothing changes)"), s.dry, Msg.ToggleDry, theme)
             ui.kit.button(mut v, "preview", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 1, "Preview plan"), ui.kit.ButtonStyle {}, theme, Msg.Preview)
-            ui.kit.button(mut v, "apply", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 2, "Apply"), ui.kit.ButtonStyle { kind: .Primary }, theme, Msg.Apply)
+            ui.kit.button(mut v, "apply", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 2, apply_label(s.dry, is_fixture_source(s.source))), ui.kit.ButtonStyle { kind: .Primary }, theme, Msg.Apply)
             ui.kit.button(mut v, "reload", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 3, "Reload"), ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.Reload)
             ui.kit.switch(mut v, "skip", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 8, "Skip incompatible"), s.skip, Msg.ToggleSkip, theme)
             ui.kit.button(mut v, "copy-out", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 4, "Copy output"), ui.kit.ButtonStyle {}, theme, Msg.CopyOutput)
@@ -360,7 +384,7 @@ pub fn main() -> u8 {
             log_path: bloody_hell.log_path(),
             groups: groups, groups_path: gpath, groups_error: gerr, group_name: ui.TextField {},
             gsel_bots: "", gsel_proj: "", gkind: "bots", glog: "",
-            dry: true, skip: false, compat: "", effort: "", log: [], panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false,
+            dry: dir != "", skip: false, compat: "", effort: "", log: [], panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false,
         }
         provide { ui.WindowHost } {
             ui.app.run("bloody-hell", 1280.0, 900.0, gui, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
@@ -411,7 +435,7 @@ pub fn handle_nav(mut s: Gui, key: NavKey) -> NavOutcome {
 }
 
 /// Enter on the row under the cursor of the focused panel.
-pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let c = cur(s, s.panel)
     let vb = visible_bots(s)
     let vp = visible_projects(s)
@@ -472,8 +496,12 @@ fn msg_name(msg: Msg) -> str {
 /// Writes what an action produced to the log file: the plan lines (they carry the orca commands,
 /// outputs and errors) and clipboard or minimize problems.
 fn log_outcome(s: Gui, name: str, before: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    if name == "preview" || name == "apply" || name == "reload" {
+    if name == "preview" || name == "reload" {
         for line in s.log { bloody_hell.log_line(if is_error_line(line) { "ERROR" } else { "INFO" }, "gui $name: $line") }
+    }
+    if name == "apply" {
+        // The per-bot results are logged by log_actions; here only what stopped the run early.
+        for line in s.log { if line.starts_with("error") || line.contains("read-only") || line.starts_with("select at least") || line.starts_with("DIVERGED") { bloody_hell.log_line("ERROR", "gui apply: $line") } }
     }
     if s.glog != "" { bloody_hell.log_line(if s.glog.starts_with("group failed") { "WARN" } else { "INFO" }, "gui ${s.glog}") }
     if s.glog == "" && s.notice != before && s.notice != "" && s.notice != "copied" { bloody_hell.log_line("WARN", "gui $name: ${s.notice}") }

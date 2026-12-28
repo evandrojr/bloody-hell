@@ -1,0 +1,19 @@
+namespace bloody_hell_gui
+
+/// The banner text for the current mode. Fixtures are always read-only, so they always show DRY-RUN.
+priv fn mode_label(dry: bool, fixtures: bool) -> str {
+    if fixtures { "MODE: DRY-RUN (fixtures, read-only)" } else if dry { "MODE: DRY-RUN (nothing is changed)" } else { "MODE: REAL (Apply runs orca)" }
+}
+
+/// True when Apply really runs orca.
+priv fn is_real(dry: bool, fixtures: bool) -> bool {
+    !dry && !fixtures
+}
+
+pub fn is_fixture_source(src: bloody_hell.Source) -> bool {
+    match src { bloody_hell.Source.Fixture { .. } => true, bloody_hell.Source.Live => false }
+}
+
+priv fn apply_label(dry: bool, fixtures: bool) -> str {
+    if is_real(dry, fixtures) { "Apply (REAL)" } else { "Apply (dry-run)" }
+}

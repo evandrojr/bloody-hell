@@ -100,7 +100,7 @@ test "apply never runs skipped actions" {
         provide { std.sys.Process.Test } {
             assert apply_plan(mut plan, mut st) == 0
         }
-        assert plan[0].status == "applied" && plan[1].status == "skipped"
+        assert plan[0].status == "unverified" && plan[1].status == "skipped"
         assert st.prefs.len() == 1 && st.prefs[0].key == "Alfa"
     }
 }
@@ -155,7 +155,7 @@ test "apply runs orca commands through the Process layer and records state" {
             let failed = apply_plan(mut plan, mut st)
             assert failed == 0
         }
-        assert plan[0].status == "applied"
+        assert plan[0].status == "unverified"
         assert st.prefs.len() == 1
         assert st.prefs[0].key == "Alfa"
         assert st.prefs[0].model == "deepseek/deepseek-chat"
@@ -189,5 +189,71 @@ test "launch_command targets the project checkout with the saved choice" {
         none.agent = "kiro"
         let r = try { launch_command(none, "")? }
         assert r is .Err(e) && e.exit == EXIT_NOT_FOUND
+    }
+}
+
+fn bot_action(agent: str, model: str, effort: str) -> Action {
+    Action { kind: "bot", id: "i", name: "Alfa", agent: agent.clone(), model: model.clone(), effort: effort.clone(), command: [], local: false, status: "planned", message: "" }
+}
+
+test "verify_set compares what orca printed with what was asked" {
+    let good = "{\"ok\":true,\"result\":{\"bot\":{\"name\":\"Alfa\",\"agent\":\"kiro\",\"launch\":{\"model\":\"auto\",\"options\":{\"effort\":\"high\"}}}}}"
+    assert verify_set(bot_action("kiro", "kiro/auto", "high"), good).0 == "ok"
+    assert verify_set(bot_action("kiro", "kiro/auto", ""), good).0 == "ok"
+    let wrong_model = verify_set(bot_action("kiro", "kiro/claude-opus-5", ""), good)
+    assert wrong_model.0 == "diverged" && wrong_model.1.contains("model is `auto`, expected `claude-opus-5`")
+    let wrong_agent = verify_set(bot_action("hermes", "", ""), good)
+    assert wrong_agent.0 == "diverged" && wrong_agent.1.contains("agent is `kiro`, expected `hermes`")
+    assert verify_set(bot_action("kiro", "kiro/auto", "low"), good).0 == "diverged"
+    let reset = "{\"ok\":true,\"result\":{\"bot\":{\"name\":\"Alfa\",\"agent\":\"kiro\"}}}"
+    assert verify_set(bot_action("kiro", "default", ""), reset).0 == "ok"
+    assert verify_set(bot_action("kiro", "kiro/auto", ""), reset).0 == "diverged"
+    assert verify_set(bot_action("kiro", "kiro/auto", ""), "").0 == "unverified"
+    assert verify_set(bot_action("kiro", "kiro/auto", ""), "not json").0 == "unverified"
+    assert verify_set(bot_action("kiro", "", ""), "{\"ok\":false}").0 == "diverged"
+}
+
+test "plan_summary and text_plan tell what really happened" {
+    let a1 = bot_action("kiro", "kiro/auto", "")
+    a1.status = "applied"
+    a1.exit = "0"
+    a1.ms = 74
+    a1.verify = "agent `kiro` model `auto` confirmed"
+    let a2 = bot_action("kiro", "kiro/auto", "")
+    a2.name = "Beta"
+    a2.status = "failed"
+    a2.exit = "1"
+    a2.ms = 12
+    a2.message = "boom"
+    let p = PlanOut { ok: false, command: "set bots", dry_run: false, failed: 1, skipped: 0, applied: 1, diverged: 0, actions: [a1, a2], warnings: [] }
+    assert plan_summary(p) == "1 applied, 1 failed"
+    let t = text_plan(p)
+    assert t.contains("APPLY (REAL) set bots") && t.contains("[applied] bot Alfa") && t.contains("exit 0 in 74 ms; agent `kiro` model `auto` confirmed")
+    assert t.contains("[failed] bot Beta") && t.contains("exit 1 in 12 ms") && t.contains("boom")
+    p.dry_run = true
+    assert plan_summary(p).starts_with("dry-run: nothing was changed")
+    assert text_plan(p).contains("DRY-RUN set bots")
+    p.dry_run = false
+    p.diverged = 1
+    assert plan_summary(p).contains("1 diverged")
+}
+
+test "a real run through a fake orca process records exit code, time and confirmation" {
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        let plan = build_plan(cat, req("bot", ["Alfa"], "", "", "deepseek/deepseek-chat"))?
+        let st = State { prefs: [] }
+        plan[0].command = ["/bin/sh", "-c", "echo '{\"ok\":true,\"result\":{\"bot\":{\"name\":\"Alfa\",\"agent\":\"opencode2\",\"launch\":{\"model\":\"deepseek/deepseek-chat\"}}}}'"]
+        assert apply_plan(mut plan, mut st) == 0
+        assert plan[0].status == "applied" && plan[0].exit == "0" && plan[0].verify.contains("confirmed")
+        plan[0].command = ["/bin/sh", "-c", "echo '{\"ok\":true,\"result\":{\"bot\":{\"name\":\"Alfa\",\"agent\":\"opencode2\"}}}'"]
+        assert apply_plan(mut plan, mut st) == 1
+        assert plan[0].status == "diverged" && plan[0].message.contains("model is `default`")
+        plan[0].command = ["/bin/sh", "-c", "echo oops >&2; exit 3"]
+        assert apply_plan(mut plan, mut st) == 1
+        assert plan[0].status == "failed" && plan[0].exit == "3" && plan[0].message == "oops"
+        plan[0].command = ["/bin/sh", "-c", "kill -9 $$"]
+        assert apply_plan(mut plan, mut st) == 1
+        assert plan[0].status == "failed" && plan[0].exit != "0" && plan[0].exit != ""
     }
 }

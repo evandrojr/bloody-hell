@@ -60,6 +60,39 @@ pub fn run_argv(argv: Vec<str>) -> str needs { std.sys.Process } fails { AppErro
     }
 }
 
+/// What one finished command printed and how it ended.
+pub struct RunResult {
+    ok: bool,
+    exit: str,
+    stdout: str,
+    stderr: str,
+    ms: u64,
+}
+
+fn exit_text(e: std.sys.Exit) -> str {
+    match e {
+        std.sys.Exit.Code { code } => "$code",
+        std.sys.Exit.Signal { number } => "signal $number",
+        std.sys.Exit.Unknown => "unknown",
+    }
+}
+
+/// Runs `argv` to completion (spawn, wait, read both streams) and reports the exit status, the
+/// output and the time it took. A nonzero exit is a result (`ok` false), not an error; only a
+/// command that cannot be started fails.
+pub fn run_capture(argv: Vec<str>) -> RunResult needs { std.sys.Process } fails { AppError } {
+    let shown = std.text.join(argv, " ")
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = std.sys.Stream.Capture
+    try {
+        let o = std.sys.Process.run(cmd)?
+        RunResult { ok: true, exit: exit_text(o.status), stdout: o.stdout.clone(), stderr: o.stderr.clone(), ms: o.elapsed_ms }
+    } catch {
+        std.sys.Nonzero { output } => RunResult { ok: false, exit: exit_text(output.status), stdout: output.stdout.clone(), stderr: output.stderr.clone(), ms: output.elapsed_ms },
+        std.sys.IoError { path, kind } => fail AppError.failed("orca_unavailable", "could not run `$shown`: ${kind} (${path}). Set BLOODY_HELL_ORCA or ORCA_CLI_COMMAND to the orca command"),
+    }
+}
+
 fn orca_argv(what: str) -> Vec<str> needs { std.sys.Env } {
     if what == "kiro-models" { return [kiro_program(), "chat", "--list-models", "--format", "json"] }
     let argv = orca_prefix()
@@ -135,8 +168,9 @@ fn overlay(mut bots: Vec<Bot>, mut projects: Vec<Project>, state: State) {
     for pref in state.prefs {
         if pref.kind == "bot" {
             for b in mut bots {
-                if b.name == pref.key {
-                    if pref.agent != "" { b.agent = pref.agent.clone() }
+                // Orca is the truth for the agent. A remembered model only applies while the bot still
+                // runs the agent it was set for; otherwise it is stale and not shown.
+                if b.name == pref.key && (pref.agent == "" || pref.agent == b.agent) {
                     b.model = pref.model.clone()
                     b.effort = pref.effort.clone()
                 }

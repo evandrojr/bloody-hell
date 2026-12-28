@@ -27,6 +27,10 @@ pub struct Action {
     local: bool,
     status: str,
     message: str,
+    exit: str = "",
+    ms: u64 = 0,
+    detail: str = "",
+    verify: str = "",
 }
 
 fn same(a: str, b: str) -> bool {
@@ -214,8 +218,44 @@ pub fn launch_command(p: Project, prompt: str) -> Vec<str> needs { std.sys.Env }
     argv
 }
 
-/// Runs the plan. Orca commands run one by one; a failure marks that action `failed` and the rest
-/// still run. Local actions update `state` (the caller writes it). Returns how many failed.
+/// What `orca bot set --json` says the bot looks like now, compared with what the action asked for.
+/// Returns `("ok" | "diverged" | "unverified", text)`.
+pub fn verify_set(a: Action, stdout: str) -> (str, str) {
+    let raw = std.bytes.of_str(stdout)
+    let r = try {
+        let root = std.json.Cursor.new(raw)
+        if !root.bool_or("ok", false)? { return ("diverged", "orca answered ok=false") }
+        let bot = root.field("result")?.field("bot")?
+        let agent = bot.str_or("agent", "")?
+        let launch = bot.opt_field("launch")?
+        let model = ""
+        let effort = ""
+        if launch is .Some(l) {
+            model = l.str_or("model", "")?
+            if l.opt_field("options")? is .Some(o) { effort = o.str_or("effort", "")? }
+        }
+        let problems: Vec<str> = []
+        if a.agent != "" && agent != a.agent { problems.push("agent is `$agent`, expected `${a.agent}`") }
+        if a.model != "" {
+            let want = if a.model == "default" { "" } else { native_model(a.agent, a.model) }
+            if model != want { problems.push("model is `${if model == "" { "default" } else { model.clone() }}`, expected `${if want == "" { "default" } else { want.clone() }}`") }
+        }
+        if a.effort != "" {
+            let want_e = if a.effort == "default" { "" } else { a.effort.clone() }
+            if effort != want_e { problems.push("effort is `$effort`, expected `$want_e`") }
+        }
+        if problems.len() > 0 { ("diverged", "orca says: ${std.text.join(problems, "; ")}") } else { ("ok", "agent `$agent` model `${if model == "" { "default" } else { model.clone() }}` confirmed") }
+    } catch {
+        std.json.Bad { .. } => ("unverified", "orca printed no readable JSON result")
+    }
+    r
+}
+
+/// Runs the plan. Orca commands run one by one, each to completion; the exit status, output and
+/// time are kept on the action. An action is `applied` only after exit 0 AND the JSON orca printed
+/// shows the agent and model that were asked for; a different answer is `diverged` and counts as
+/// failed, a nonzero exit is `failed`, unreadable output is `unverified` (exit 0, nothing to compare).
+/// Local actions update `state` (the caller writes it). Returns how many failed or diverged.
 pub fn apply_plan(mut actions: Vec<Action>, mut state: State) -> u64 needs { std.sys.Process } {
     let failed: u64 = 0
     for a in mut actions {
@@ -223,16 +263,31 @@ pub fn apply_plan(mut actions: Vec<Action>, mut state: State) -> u64 needs { std
         if a.local {
             upsert_pref(mut state, Pref { kind: a.kind.clone(), key: a.id.clone(), agent: a.agent.clone(), model: a.model.clone(), effort: a.effort.clone() })
             a.status = "applied"
+            a.exit = "-"
+            continue
+        }
+        let r = try { run_capture(a.command.clone())? } catch {
+            e => RunResult { ok: false, exit: "not run", stdout: "", stderr: e.message.clone(), ms: 0 }
+        }
+        a.exit = r.exit.clone()
+        a.ms = r.ms
+        let both = if r.stderr.trim() != "" { "${r.stdout.trim()} ${r.stderr.trim()}" } else { r.stdout.trim().clone() }
+        a.detail = clip(both.trim(), 300)
+        if !r.ok || r.exit != "0" {
+            a.status = "failed"
+            a.message = if r.stderr.trim() != "" { r.stderr.trim().clone() } else if r.stdout.trim() != "" { clip(r.stdout.trim(), 300) } else { "exit ${r.exit}, no output" }
+            failed += 1
+            continue
+        }
+        let v = verify_set(a, r.stdout)
+        a.verify = v.1.clone()
+        if v.0 == "diverged" {
+            a.status = "diverged"
+            a.message = v.1.clone()
+            failed += 1
         } else {
-            let ran = try { run_argv(a.command.clone())?; "" } catch { e => e.message.clone() }
-            if ran == "" {
-                a.status = "applied"
-                upsert_pref(mut state, Pref { kind: a.kind.clone(), key: a.name.clone(), agent: a.agent.clone(), model: a.model.clone(), effort: a.effort.clone() })
-            } else {
-                a.status = "failed"
-                a.message = ran
-                failed += 1
-            }
+            a.status = if v.0 == "ok" { "applied" } else { "unverified" }
+            upsert_pref(mut state, Pref { kind: a.kind.clone(), key: a.name.clone(), agent: a.agent.clone(), model: a.model.clone(), effort: a.effort.clone() })
         }
     }
     failed
@@ -246,6 +301,26 @@ pub fn execute_plan(command: str, warnings: Vec<str>, mut actions: Vec<Action>, 
         write_state(sp, st)?
     }
     let skipped: u64 = 0
-    for a in actions { if a.status == "skipped" { skipped += 1 } }
-    PlanOut { ok: failed == 0, command: command.clone(), dry_run: dry, failed, skipped, actions: actions.clone(), warnings: warnings.clone() }
+    let applied: u64 = 0
+    let diverged: u64 = 0
+    for a in actions {
+        if a.status == "skipped" { skipped += 1 }
+        if a.status == "applied" || a.status == "unverified" { applied += 1 }
+        if a.status == "diverged" { diverged += 1 }
+    }
+    PlanOut { ok: failed == 0, command: command.clone(), dry_run: dry, failed, skipped, applied, diverged, actions: actions.clone(), warnings: warnings.clone() }
+}
+
+/// Writes one log line per action with what really happened (status, exit code, time, what orca
+/// confirmed, the command, and the first part of its output), then a summary line.
+pub fn log_actions(prefix: str, out: PlanOut) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let dry_tag = if out.dry_run { " (dry-run)" } else { "" }
+    for a in out.actions {
+        let level = if a.status == "failed" || a.status == "diverged" { "ERROR" } else if a.status == "skipped" || a.status == "unverified" { "WARN" } else { "INFO" }
+        let run = if a.exit != "" && a.exit != "-" { " exit=${a.exit} ms=${a.ms}" } else { "" }
+        let ver = if a.verify != "" { " verify=\"${a.verify}\"" } else { "" }
+        let outp = if a.detail != "" { " out=\"${a.detail}\"" } else { "" }
+        log_line(level, "$prefix ${out.command}$dry_tag ${a.kind} ${a.name} ${a.status}$run$ver cmd=\"${std.text.join(a.command, " ")}\"$outp ${a.message}")
+    }
+    log_line(if out.failed > 0 { "ERROR" } else { "INFO" }, "$prefix ${out.command}$dry_tag summary: ${plan_summary(out)}")
 }
