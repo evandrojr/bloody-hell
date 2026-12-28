@@ -179,6 +179,29 @@ bloody-hell group create Time --kind bots --member Ana,Bia
 bloody-hell launch --project web --prompt 'rode os testes' --dry-run
 ```
 
+- Nomes não diferenciam maiúsculas e casam por nome ou id. Projetos também casam por caminho do checkout.
+- `--group` é repetível e soma-se a `--bot`/`--project`. Membros que não existem mais são ignorados com aviso
+  (e continuam no arquivo).
+- `--model default` / `--effort default` voltam ao padrão do agente.
+- `--dry-run` mostra o plano e os comandos `orca` sem mudar nada. `--fixtures DIR` lê saídas gravadas do
+  `orca` (`bots.json`, `projects.json`, `repos.json`, `agents.json`, `models.json`, `kiro-models.json`) e é
+  sempre somente leitura.
+- **Validação por agente:** cada alvo é checado contra o catálogo do seu agente antes de qualquer execução.
+  Se algum não aceitar o modelo, o lote inteiro é recusado (nada é aplicado) e a mensagem diz qual bot e qual
+  agente. `--skip-incompatible` aplica só os compatíveis e marca os outros como `skipped`.
+- **Resultado real:** uma ação só é `applied` com exit 0 **e** quando o JSON do `orca` mostra o agente/modelo
+  pedidos. Senão é `failed` (com o stderr), `diverged` (o orca respondeu outra coisa) ou `unverified` (exit 0
+  sem JSON legível).
+- Com `--json`, toda resposta tem `"ok"`; erros saem como `{"ok":false,"error":{"code","message","exit"}}`.
+
+| Código | Significado |
+|---|---|
+| 0 | ok |
+| 1 | falha do orca ou de I/O (todas as ações falharam), arquivo de grupos corrompido |
+| 2 | uso errado (opção, nome de grupo vazio/duplicado, nada para aplicar, `--fixtures` sem `--dry-run`) |
+| 3 | bot, projeto, grupo ou modelo não encontrado/incompatível; o lote é recusado antes de rodar |
+| 4 | parte aplicada, parte falhou |
+
 ### Grupos de bots pela CLI
 
 Crie o grupo e depois aplique agente/modelo a ele:
@@ -210,29 +233,6 @@ bloody-hell group delete Equipe --kind bots
   aponta para outro arquivo.
 - Se `bloody-hell` não estiver no `PATH`, use `bin/bloody-hell` no checkout. Se a CLI não achar o `orca`,
   exporte `BLOODY_HELL_ORCA` com o caminho dele.
-
-- Nomes não diferenciam maiúsculas e casam por nome ou id. Projetos também casam por caminho do checkout.
-- `--group` é repetível e soma-se a `--bot`/`--project`. Membros que não existem mais são ignorados com aviso
-  (e continuam no arquivo).
-- `--model default` / `--effort default` voltam ao padrão do agente.
-- `--dry-run` mostra o plano e os comandos `orca` sem mudar nada. `--fixtures DIR` lê saídas gravadas do
-  `orca` (`bots.json`, `projects.json`, `repos.json`, `agents.json`, `models.json`, `kiro-models.json`) e é
-  sempre somente leitura.
-- **Validação por agente:** cada alvo é checado contra o catálogo do seu agente antes de qualquer execução.
-  Se algum não aceitar o modelo, o lote inteiro é recusado (nada é aplicado) e a mensagem diz qual bot e qual
-  agente. `--skip-incompatible` aplica só os compatíveis e marca os outros como `skipped`.
-- **Resultado real:** uma ação só é `applied` com exit 0 **e** quando o JSON do `orca` mostra o agente/modelo
-  pedidos. Senão é `failed` (com o stderr), `diverged` (o orca respondeu outra coisa) ou `unverified` (exit 0
-  sem JSON legível).
-- Com `--json`, toda resposta tem `"ok"`; erros saem como `{"ok":false,"error":{"code","message","exit"}}`.
-
-| Código | Significado |
-|---|---|
-| 0 | ok |
-| 1 | falha do orca ou de I/O (todas as ações falharam), arquivo de grupos corrompido |
-| 2 | uso errado (opção, nome de grupo vazio/duplicado, nada para aplicar, `--fixtures` sem `--dry-run`) |
-| 3 | bot, projeto, grupo ou modelo não encontrado/incompatível; o lote é recusado antes de rodar |
-| 4 | parte aplicada, parte falhou |
 
 ## Variáveis de ambiente
 
