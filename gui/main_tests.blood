@@ -5,7 +5,7 @@ fn fixture_gui() -> Gui needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails
     let cat = bloody_hell.load_catalog(src, bloody_hell.State { prefs: [] })?
     Gui {
         bots: flags(cat.bots.len()), projects: flags(cat.projects.len()),
-        cat, source: src, state_path: "/nonexistent/bh-state.json", agent: 0, provider: 0, model: 0,
+        cat, source: src, state_path: "/nonexistent/bh-state.json", agent: 0, provider: "", model: "", filter: ui.TextField {},
         dry: true, effort: "", log: [],
     }
 }
@@ -13,8 +13,8 @@ fn fixture_gui() -> Gui needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails
 test "provider filter narrows the model list" {
     provide { std.sys.Host } {
         let g = fixture_gui()?
-        assert visible_models(g).len() == 4
-        g.provider = 1
+        assert visible_models(g).len() == 7
+        g.provider = "alibaba"
         assert visible_models(g).len() == 2
         assert visible_models(g)[0].provider == "alibaba"
     }
@@ -27,8 +27,8 @@ test "selection builds one request per kind" {
         g.bots[0] = true
         g.bots[2] = true
         g.projects[1] = true
-        g.provider = 1
-        g.model = 1
+        g.provider = "alibaba"
+        g.model = "alibaba/glm-5.1"
         let reqs = build_requests(g)
         assert reqs.len() == 2
         assert reqs[0].names.len() == 2
@@ -41,7 +41,7 @@ test "preview logs the plan and changes nothing" {
     provide { std.sys.Host } {
         let g = fixture_gui()?
         g.bots[0] = true
-        g.model = 1
+        g.model = "alibaba/glm-5.1"
         run_plan(mut g, true)
         assert g.log.len() > 1
         assert g.log[0].contains("DRY-RUN")
@@ -53,9 +53,38 @@ test "fixtures refuse a real apply" {
     provide { std.sys.Host } {
         let g = fixture_gui()?
         g.bots[0] = true
-        g.model = 1
+        g.model = "alibaba/glm-5.1"
         g.dry = false
         run_plan(mut g, true)
         assert g.log[0].contains("read-only")
+    }
+}
+
+test "typing in the filter narrows providers and models" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        assert visible_providers(g).len() == 4
+        g.filter.set("OPUS")
+        assert visible_providers(g).len() == 1
+        assert visible_providers(g)[0].name == "kiro"
+        assert visible_models(g).len() == 1
+        assert visible_models(g)[0].id == "kiro/claude-opus-5"
+        g.filter.set("glm")
+        assert visible_models(g).len() == 2
+        g.filter.set("")
+        assert visible_models(g).len() == 7
+    }
+}
+
+test "picking by visible index stores the provider name and model id" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.filter.set("deepseek-chat")
+        pick_provider(mut g, 1)
+        assert g.provider == "deepseek"
+        pick_model(mut g, 1)
+        assert g.model == "deepseek/deepseek-chat"
+        g.filter.set("")
+        assert g.model == "deepseek/deepseek-chat"
     }
 }

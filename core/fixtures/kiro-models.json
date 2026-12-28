@@ -1,0 +1,5 @@
+{"models":[
+{"model_name":"auto","description":"Models chosen by task","model_id":"auto","context_window_tokens":1000000},
+{"model_name":"claude-opus-5","description":"Claude Opus 5","model_id":"claude-opus-5","context_window_tokens":1000000},
+{"model_name":"glm-5","description":"GLM-5","model_id":"glm-5","context_window_tokens":200000}
+],"default_model":"auto"}

@@ -17,3 +17,36 @@ test "providers counts per provider" {
     assert ps[0].models == 2
     assert ps[1].models == 1
 }
+
+fn sample() -> Vec<ModelInfo> {
+    let ms: Vec<ModelInfo> = []
+    ms.push(ModelInfo { agent: "opencode", id: "alibaba/GLM-5.1", provider: "alibaba", label: "Alibaba / GLM", is_default: false })
+    ms.push(ModelInfo { agent: "opencode", id: "deepseek/chat", provider: "deepseek", label: "Chat", is_default: false })
+    ms.push(ModelInfo { agent: "kiro", id: "kiro/claude-opus-5", provider: "kiro", label: "claude-opus-5", is_default: false })
+    ms
+}
+
+test "matches_filter is case-insensitive substring and empty matches all" {
+    assert matches_filter("Alibaba/GLM", "glm")
+    assert matches_filter("alibaba/glm", "BABA/g")
+    assert matches_filter("anything", "")
+    assert matches_filter("anything", "  ")
+    assert !matches_filter("alibaba", "zzz")
+}
+
+test "filter_models matches id or label" {
+    assert filter_models(sample(), "").len() == 3
+    assert filter_models(sample(), "GLM").len() == 1
+    assert filter_models(sample(), "opus").len() == 1
+    assert filter_models(sample(), "chat").len() == 1
+    assert filter_models(sample(), "nothing").len() == 0
+}
+
+test "filter_providers keeps providers by name or by a matching model" {
+    assert filter_providers(sample(), "", "").len() == 3
+    let by_name = filter_providers(sample(), "", "DEEP")
+    assert by_name.len() == 1 && by_name[0].name == "deepseek"
+    let by_model = filter_providers(sample(), "", "opus")
+    assert by_model.len() == 1 && by_model[0].name == "kiro"
+    assert filter_providers(sample(), "opencode", "").len() == 2
+}

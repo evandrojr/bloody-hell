@@ -116,3 +116,27 @@ fn find_provider(ps: Vec<Provider>, name: str) -> u64 {
         continue(i + 1)
     }
 }
+
+/// Case-insensitive substring match; an empty (or all-space) `needle` matches everything.
+pub fn matches_filter(hay: str, needle: str) -> bool {
+    let n = std.text.ascii_lower_str(needle.trim())
+    n == "" || std.text.ascii_lower_str(hay).contains(n)
+}
+
+/// Models whose id or label contains `needle`.
+pub fn filter_models(models: Vec<ModelInfo>, needle: str) -> Vec<ModelInfo> {
+    models.filter { m => matches_filter(m.id, needle) || matches_filter(m.label, needle) }
+}
+
+/// Providers whose name contains `needle`, or that have a model matching it.
+pub fn filter_providers(models: Vec<ModelInfo>, agent: str, needle: str) -> Vec<Provider> {
+    let all = providers(models, agent)
+    all.filter { p => matches_filter(p.name, needle) || has_match(models, p.name, needle) }
+}
+
+fn has_match(models: Vec<ModelInfo>, provider: str, needle: str) -> bool {
+    for m in models {
+        if m.provider == provider && (matches_filter(m.id, needle) || matches_filter(m.label, needle)) { return true }
+    }
+    false
+}

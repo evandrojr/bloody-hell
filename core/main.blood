@@ -6,7 +6,7 @@ bloody-hell: batch-select agents, providers and models for Orca bots and project
 usage: bloody-hell [--json] [--fixtures DIR] [--state FILE] COMMAND
 
 commands:
-  list bots|projects|agents|models|providers [--agent A] [--provider P]
+  list bots|projects|agents|models|providers [--agent A] [--provider P] [--filter TEXT]
   set bots     (--bot NAME[,NAME].. | --all) [--agent A] [--provider P] [--model M] [--effort E] [--dry-run]
   set projects (--project NAME[,NAME].. | --all) [--agent A] [--provider P] [--model M] [--effort E] [--dry-run]
   launch --project NAME [--prompt TEXT] [--dry-run]   start the saved agent/model in the project's checkout
@@ -63,10 +63,10 @@ fn list_cmd(a: Args, cat: Catalog) -> str fails { AppError } {
         let ag = cat.agents.clone()
         if json { "${std.json.encode(AgentsOut { ok: true, command: "list agents", count: ag.len(), agents: ag, warnings: ws })}\n" } else { text_agents(ag) }
     } else if what == "models" {
-        let ms = cat.models.filter { m => (agent == "" || m.agent == agent) && (provider == "" || m.provider == provider) }
+        let ms = filter_models(cat.models.filter { m => (agent == "" || m.agent == agent) && (provider == "" || m.provider == provider) }, opt(a, "filter"))
         if json { "${std.json.encode(ModelsOut { ok: true, command: "list models", count: ms.len(), models: ms, warnings: ws })}\n" } else { text_models(ms) }
     } else if what == "providers" {
-        let ps = providers(cat.models, agent)
+        let ps = filter_providers(cat.models, agent, opt(a, "filter"))
         if json { "${std.json.encode(ProvidersOut { ok: true, command: "list providers", count: ps.len(), providers: ps, warnings: ws })}\n" } else { text_providers(ps) }
     } else {
         fail AppError.usage("unknown list target `$what`")

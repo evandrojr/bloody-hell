@@ -23,9 +23,25 @@ pub struct State {
     prefs: Vec<Pref>,
 }
 
-/// The `orca` program: `$BLOODY_HELL_ORCA` or `orca` from `PATH`.
+/// The `orca` command: `$BLOODY_HELL_ORCA`, else `$ORCA_CLI_COMMAND`, else `orca` from `PATH`.
 pub fn orca_program() -> str needs { std.sys.Env } {
-    std.sys.Env.var("BLOODY_HELL_ORCA") ?? "orca"
+    if std.sys.Env.var_non_empty("BLOODY_HELL_ORCA") is .Some(p) { return p }
+    if std.sys.Env.var_non_empty("ORCA_CLI_COMMAND") is .Some(p) { return p }
+    "orca"
+}
+
+/// `orca_program()` split on spaces, so `ORCA_CLI_COMMAND="node orca.js"` works.
+pub fn orca_prefix() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for part in orca_program().split(" ") {
+        if part.trim() != "" { out.push(part.trim().clone()) }
+    }
+    out
+}
+
+/// The `kiro-cli` command: `$KIRO_CLI_COMMAND` or `kiro-cli` from `PATH`.
+pub fn kiro_program() -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("KIRO_CLI_COMMAND") ?? "kiro-cli"
 }
 
 /// Runs `argv` and returns its stdout. A missing program or a nonzero exit becomes an `AppError`.
@@ -40,17 +56,20 @@ pub fn run_argv(argv: Vec<str>) -> str needs { std.sys.Process } fails { AppErro
             let why = if output.stderr.trim() != "" { output.stderr } else { output.stdout }
             fail AppError.failed("orca_failed", "`$shown` failed: ${why.trim()}")
         }
-        std.sys.IoError { .. } => fail AppError.failed("orca_unavailable", "could not run `$shown`")
+        std.sys.IoError { path, kind } => fail AppError.failed("orca_unavailable", "could not run `$shown`: ${kind} (${path}). Set BLOODY_HELL_ORCA or ORCA_CLI_COMMAND to the orca command")
     }
 }
 
 fn orca_argv(what: str) -> Vec<str> needs { std.sys.Env } {
-    let prog = orca_program()
-    if what == "bots" { [prog, "bot", "list", "--json"] }
-    else if what == "projects" { [prog, "project", "list", "--json"] }
-    else if what == "repos" { [prog, "repo", "list", "--json"] }
-    else if what == "agents" { [prog, "agent", "installed", "--json"] }
-    else { [prog, "agent", "models", "--json"] }
+    if what == "kiro-models" { return [kiro_program(), "chat", "--list-models", "--format", "json"] }
+    let argv = orca_prefix()
+    let tail: Vec<str> = if what == "bots" { ["bot", "list", "--json"] }
+    else if what == "projects" { ["project", "list", "--json"] }
+    else if what == "repos" { ["repo", "list", "--json"] }
+    else if what == "agents" { ["agent", "installed", "--json"] }
+    else { ["agent", "models", "--json"] }
+    for t in tail { argv.push(t.clone()) }
+    argv
 }
 
 /// The raw JSON for `what` (`bots`, `projects`, `repos`, `agents`, `models`).
@@ -68,21 +87,33 @@ pub fn fetch(src: Source, what: str) -> str needs { std.sys.Process, std.sys.Fs,
     }
 }
 
-fn bad(what: str) -> AppError {
-    AppError.failed("bad_json", "unexpected JSON from orca for $what")
+/// A parse failure that shows what the command actually printed (first 200 bytes).
+fn bad(what: str, text: str) -> AppError {
+    let shown = text.trim()
+    let head = if shown.len() > 200 { "${shown[0..200].clone()}..." } else { shown.clone() }
+    AppError.failed("bad_json", "unexpected output from `$what`: $head")
 }
 
 /// Loads bots, projects, agents and models, then overlays this tool's saved choices from `state`.
 pub fn load_catalog(src: Source, state: State) -> Catalog needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AppError } {
-    let bots = try { parse_bots(fetch(src, "bots")?)? } catch { std.json.Bad { .. } => fail bad("bots"), e => fail e }
-    let projects = try { parse_projects(fetch(src, "projects")?)? } catch { std.json.Bad { .. } => fail bad("projects"), e => fail e }
+    let bots_raw = fetch(src, "bots")?
+    let bots = try { parse_bots(bots_raw)? } catch { std.json.Bad { .. } => fail bad("bots", bots_raw) }
+    let projects_raw = fetch(src, "projects")?
+    let projects = try { parse_projects(projects_raw)? } catch { std.json.Bad { .. } => fail bad("projects", projects_raw) }
     let repos = try { parse_repos(fetch(src, "repos")?)? } catch { AppError { .. } | std.json.Bad { .. } => [] }
-    let agents = try { parse_agents(fetch(src, "agents")?)? } catch { std.json.Bad { .. } => fail bad("agents"), e => fail e }
+    let agents_raw = fetch(src, "agents")?
+    let agents = try { parse_agents(agents_raw)? } catch { std.json.Bad { .. } => fail bad("agents", agents_raw) }
     let warnings: Vec<str> = []
     let models = try { parse_models(fetch(src, "models")?)? } catch {
         AppError { .. } | std.json.Bad { .. } => {
             warnings.push("model catalog unavailable; models are not validated")
             []
+        }
+    }
+    let kiro_raw = try { fetch(src, "kiro-models")? } catch { AppError { message, .. } => { warnings.push("kiro models unavailable: $message"); "" } }
+    if kiro_raw != "" {
+        try { for m in parse_kiro_models(kiro_raw)? { models.push(m.clone()) } } catch {
+            std.json.Bad { .. } => warnings.push("kiro models: unexpected output from kiro-cli: ${kiro_raw.trim()}")
         }
     }
     for p in mut projects {

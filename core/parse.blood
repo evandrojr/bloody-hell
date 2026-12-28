@@ -102,3 +102,31 @@ pub fn parse_models(src: str) -> Vec<ModelInfo> fails { std.json.Bad } {
     }
     out
 }
+
+/// `kiro-cli chat --list-models --format json`. Orca cannot list kiro's models, so they come from
+/// kiro-cli. Ids are shown as `kiro/<model_id>`; `kiro` is the provider.
+pub fn parse_kiro_models(src: str) -> Vec<ModelInfo> fails { std.json.Bad } {
+    let raw = std.bytes.of_str(src)
+    let root = std.json.Cursor.new(raw)
+    let default_id = root.str_or("default_model", "")?
+    let arr = root.field("models")?
+    let out: Vec<ModelInfo> = []
+    loop {
+        let .Some(m) = arr.next_elem()? else { break }
+        let id = m.str_or("model_id", "")?
+        if id == "" { continue }
+        out.push(ModelInfo {
+            agent: "kiro",
+            id: "kiro/$id",
+            provider: "kiro",
+            label: m.str_or("model_name", id)?,
+            is_default: id == default_id,
+        })
+    }
+    out
+}
+
+/// The id Orca or kiro-cli understands: drops the `kiro/` prefix that only this tool adds.
+pub fn native_model(agent: str, model: str) -> str {
+    if agent == "kiro" && model.starts_with("kiro/") { model[5..model.len()].clone() } else { model.clone() }
+}

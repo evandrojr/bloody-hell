@@ -17,7 +17,7 @@ test "fixture catalog loads and joins repos" {
         assert cat.projects[2].path == ""
         assert cat.agents.len() == 4
         assert cat.agents[0].has_models
-        assert !cat.agents[2].has_models
+        assert !cat.agents[3].has_models
     }
 }
 
@@ -84,6 +84,18 @@ test "upsert_pref merges and default clears" {
     assert st.prefs[0].effort == "high"
     upsert_pref(mut st, Pref { kind: "bot", key: "A", agent: "", model: "default", effort: "" })
     assert st.prefs[0].model == ""
+}
+
+test "kiro models are listed and sent to orca without the prefix" {
+    provide { std.sys.Host } {
+        let cat = fixture_catalog()?
+        assert providers(cat.models, "kiro").len() == 1
+        let plan = build_plan(cat, req("bot", ["Beta"], "kiro", "", "kiro/claude-opus-5"))?
+        assert plan[0].model == "kiro/claude-opus-5"
+        assert plan[0].command.contains("claude-opus-5")
+        assert !plan[0].command.contains("kiro/claude-opus-5")
+        assert cat.agents[2].has_models
+    }
 }
 
 test "apply runs orca commands through the Process layer and records state" {

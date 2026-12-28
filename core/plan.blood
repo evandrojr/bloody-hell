@@ -114,10 +114,12 @@ fn check_model(cat: Catalog, agent: str, model: str, validate: bool) -> str fail
     ""
 }
 
-fn bot_command(bot: Bot, agent: str, model: str, effort: str) -> Vec<str> needs { std.sys.Env } {
-    let argv: Vec<str> = [orca_program(), "bot", "set", "--bot", bot.name.clone()]
-    if agent != "" { argv.push("--agent"); argv.push(agent.clone()) }
-    if model != "" { argv.push("--model"); argv.push(model.clone()) }
+fn bot_command(bot: Bot, set_agent: str, agent: str, model: str, effort: str) -> Vec<str> needs { std.sys.Env } {
+    let argv = orca_prefix()
+    for t in ["bot", "set", "--bot"] { argv.push(t.clone()) }
+    argv.push(bot.name.clone())
+    if set_agent != "" { argv.push("--agent"); argv.push(set_agent.clone()) }
+    if model != "" { argv.push("--model"); argv.push(native_model(agent, model)) }
     if effort != "" { argv.push("--effort"); argv.push(effort.clone()) }
     argv.push("--json")
     argv
@@ -141,7 +143,7 @@ pub fn build_plan(cat: Catalog, req: Request) -> Vec<Action> needs { std.sys.Env
             out.push(Action {
                 kind: "bot", id: b.id.clone(), name: b.name.clone(),
                 agent: agent.clone(), model: model.clone(), effort: req.effort.clone(),
-                command: bot_command(b, req.agent, model, req.effort),
+                command: bot_command(b, req.agent, agent, model, req.effort),
                 local: false, status: "planned", message: note,
             })
         }
@@ -167,8 +169,10 @@ pub fn build_plan(cat: Catalog, req: Request) -> Vec<Action> needs { std.sys.Env
 pub fn launch_command(p: Project, prompt: str) -> Vec<str> needs { std.sys.Env } fails { AppError } {
     if p.path == "" { fail AppError.not_found("no_checkout", "project `${p.name}` has no checkout path") }
     if p.agent == "" { fail AppError.usage("project `${p.name}` has no saved agent; run `set projects --agent ...` first") }
-    let argv: Vec<str> = [orca_program(), "agent", "launch", "--agent", p.agent.clone()]
-    if p.model != "" && p.model != "default" { argv.push("--model"); argv.push(p.model.clone()) }
+    let argv = orca_prefix()
+    for t in ["agent", "launch", "--agent"] { argv.push(t.clone()) }
+    argv.push(p.agent.clone())
+    if p.model != "" && p.model != "default" { argv.push("--model"); argv.push(native_model(p.agent, p.model)) }
     if p.effort != "" && p.model != "" { argv.push("--effort"); argv.push(p.effort.clone()) }
     argv.push("--worktree")
     argv.push("path:${p.path}")

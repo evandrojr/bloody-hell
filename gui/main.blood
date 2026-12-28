@@ -1,6 +1,5 @@
 namespace bloody_hell_gui
 
-@derive(Copy, Eq)
 pub enum Msg {
     ToggleBot { i: u64 },
     ToggleProject { i: u64 },
@@ -11,14 +10,16 @@ pub enum Msg {
     PickAgent { i: u64 },
     PickProvider { i: u64 },
     PickModel { i: u64 },
+    Filter { change: ui.FieldChange },
     ToggleDry,
     Preview,
     Apply,
     Reload,
 }
 
-/// Window state. `agent`, `provider` and `model` are 0 for "leave as is", else index + 1 into
-/// the agent list, provider list and the provider-filtered model list.
+/// Window state. `agent` is 0 for "leave as is", else index + 1 into the agent list. `provider`
+/// and `model` are the chosen provider name and model id (`""` for none). `filter` narrows the
+/// provider and model lists as the user types.
 pub struct Gui {
     cat: bloody_hell.Catalog,
     source: bloody_hell.Source,
@@ -26,8 +27,9 @@ pub struct Gui {
     bots: Vec<bool>,
     projects: Vec<bool>,
     agent: u64,
-    provider: u64,
-    model: u64,
+    provider: str,
+    model: str,
+    filter: ui.TextField,
     dry: bool,
     effort: str,
     log: Vec<str>,
@@ -49,23 +51,26 @@ fn count_on(v: Vec<bool>) -> u64 {
     n
 }
 
-fn provider_names(s: Gui) -> Vec<bloody_hell.Provider> {
-    bloody_hell.providers(s.cat.models, "")
+fn agent_id(s: Gui) -> str {
+    if s.agent > 0 && s.agent <= s.cat.agents.len() { s.cat.agents[s.agent - 1].id.clone() } else { "" }
 }
 
-/// Model ids offered under the chosen provider (and agent catalog, when one is chosen).
-fn visible_models(s: Gui) -> Vec<bloody_hell.ModelInfo> {
-    let provs = provider_names(s)
-    let want = if s.provider > 0 && s.provider <= provs.len() { provs[s.provider - 1].name.clone() } else { "" }
-    let agent = if s.agent > 0 && s.agent <= s.cat.agents.len() { s.cat.agents[s.agent - 1].id.clone() } else { "" }
+/// Providers shown: those matching the filter text.
+pub fn visible_providers(s: Gui) -> Vec<bloody_hell.Provider> {
+    bloody_hell.filter_providers(s.cat.models, "", s.filter.value)
+}
+
+/// Model ids offered: the chosen provider and agent catalog, then the filter text.
+pub fn visible_models(s: Gui) -> Vec<bloody_hell.ModelInfo> {
+    let agent = agent_id(s)
     let via = if agent == "" { "" } else { bloody_hell.catalog_agent(s.cat.models, agent, "opencode") }
-    s.cat.models.filter { m => (want == "" || m.provider == want) && (via == "" || m.agent == via) }
+    let base = s.cat.models.filter { m => (s.provider == "" || m.provider == s.provider) && (via == "" || m.agent == via) }
+    bloody_hell.filter_models(base, s.filter.value)
 }
 
 fn build_requests(s: Gui) -> Vec<bloody_hell.Request> {
-    let models = visible_models(s)
-    let agent = if s.agent > 0 && s.agent <= s.cat.agents.len() { s.cat.agents[s.agent - 1].id.clone() } else { "" }
-    let model = if s.model > 0 && s.model <= models.len() { models[s.model - 1].id.clone() } else { "" }
+    let agent = agent_id(s)
+    let model = s.model.clone()
     let bots: Vec<str> = []
     for i in 0..s.cat.bots.len() { if s.bots[i] { bots.push(s.cat.bots[i].name.clone()) } }
     let projects: Vec<str> = []
@@ -117,10 +122,11 @@ fn check(on: bool) -> ui.kit.CheckState {
 
 fn draw(s: Gui, mut v: ui.View<Msg>) {
     let theme = ui.tokens.Theme.Dark
-    let provs = provider_names(s)
+    let provs = visible_providers(s)
     let models = visible_models(s)
     v.col("root", ui.Box { gap: 10.0, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
         ui.kit.section_heading(mut v, "title", "bloody-hell: batch model and provider selection for Orca", theme)
+        ui.kit.field(mut v, "filter", "Filter providers and models", s.filter, theme, { move c => Msg.Filter { change: c } })
         v.row("cols", ui.Box { gap: 12.0, h: .Fill }) { mut v =>
             v.col("bots", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
                 ui.kit.section_heading(mut v, "bots-h", "Bots (${count_on(s.bots)}/${s.cat.bots.len()})", theme)
@@ -162,18 +168,18 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
             v.col("provs", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
                 ui.kit.section_heading(mut v, "prov-h", "Provider", theme)
                 v.scroll("prov-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
-                    ui.kit.radio_row(mut v, "prov-any", "(any)", s.provider == 0, Msg.PickProvider { i: 0 }, theme)
+                    ui.kit.radio_row(mut v, "prov-any", "(any)", s.provider == "", Msg.PickProvider { i: 0 }, theme)
                     for i in 0..provs.len() {
-                        ui.kit.radio_row(mut v, "prov$i", "${provs[i].name} (${provs[i].models})", s.provider == i + 1, Msg.PickProvider { i: i + 1 }, theme)
+                        ui.kit.radio_row(mut v, "prov$i", "${provs[i].name} (${provs[i].models})", s.provider == provs[i].name, Msg.PickProvider { i: i + 1 }, theme)
                     }
                 }
             }
             v.col("models", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
                 ui.kit.section_heading(mut v, "model-h", "Model (${models.len()})", theme)
                 v.scroll("model-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
-                    ui.kit.radio_row(mut v, "model-keep", "(keep current)", s.model == 0, Msg.PickModel { i: 0 }, theme)
+                    ui.kit.radio_row(mut v, "model-keep", "(keep current)", s.model == "", Msg.PickModel { i: 0 }, theme)
                     for i in 0..models.len() {
-                        ui.kit.radio_row(mut v, "model$i", models[i].id.clone(), s.model == i + 1, Msg.PickModel { i: i + 1 }, theme)
+                        ui.kit.radio_row(mut v, "model$i", models[i].id.clone(), s.model == models[i].id, Msg.PickModel { i: i + 1 }, theme)
                     }
                 }
             }
@@ -204,13 +210,24 @@ pub fn main() -> u8 {
         }
         let gui = Gui {
             bots: flags(loaded.bots.len()), projects: flags(loaded.projects.len()),
-            cat: loaded, source, state_path: sp, agent: 0, provider: 0, model: 0,
+            cat: loaded, source, state_path: sp, agent: 0, provider: "", model: "", filter: ui.TextField {},
             dry: true, effort: "", log: [],
         }
         provide { ui.WindowHost } {
             ui.app.run("bloody-hell", 1280.0, 720.0, gui, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
         }
     }
+}
+
+fn pick_provider(mut s: Gui, i: u64) {
+    let provs = visible_providers(s)
+    s.provider = if i > 0 && i <= provs.len() { provs[i - 1].name.clone() } else { "" }
+    s.model = ""
+}
+
+fn pick_model(mut s: Gui, i: u64) {
+    let models = visible_models(s)
+    s.model = if i > 0 && i <= models.len() { models[i - 1].id.clone() } else { "" }
 }
 
 fn on(mut s: Gui, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
@@ -221,9 +238,10 @@ fn on(mut s: Gui, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Proces
         Msg.BotsNone => set_all(mut s.bots, false),
         Msg.ProjectsAll => set_all(mut s.projects, true),
         Msg.ProjectsNone => set_all(mut s.projects, false),
-        Msg.PickAgent { i } => { s.agent = i; s.model = 0 },
-        Msg.PickProvider { i } => { s.provider = i; s.model = 0 },
-        Msg.PickModel { i } => s.model = i,
+        Msg.PickAgent { i } => { s.agent = i; s.model = "" },
+        Msg.PickProvider { i } => pick_provider(mut s, i),
+        Msg.PickModel { i } => pick_model(mut s, i),
+        Msg.Filter { change } => { let _ = s.filter.apply_change(change) },
         Msg.ToggleDry => s.dry = !s.dry,
         Msg.Preview => run_plan(mut s, false),
         Msg.Apply => run_plan(mut s, true),

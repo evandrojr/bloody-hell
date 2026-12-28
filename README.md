@@ -14,6 +14,10 @@ Written in [Blood](https://github.com/anomalyco/blood) 0.0.25.
   bloody-hell remembers what it set in its own state file and shows that.
 - **Projects**: Orca has no per-project model setting. A project's choice is stored in bloody-hell's
   state file and used by `launch`, which runs `orca agent launch --agent A --model M --worktree path:<checkout>`.
+- **kiro models**: Orca cannot list them (`orca agent models --agent kiro` is unsupported), so they come from
+  `kiro-cli chat --list-models --format json` (`KIRO_CLI_COMMAND` overrides the program). They appear as
+  provider `kiro`, ids `kiro/<model_id>`; the `kiro/` prefix is dropped when calling orca.
+- **Orca command**: `BLOODY_HELL_ORCA`, else `ORCA_CLI_COMMAND` (may include arguments, split on spaces), else `orca`.
 - **Providers**: a model id is `provider/model` (`alibaba/glm-5.1`). `orca agent models` lists ids for
   agents that support it (today `opencode`, `omp`). Bots on `opencode2` or `hermes` are validated against
   the `opencode` catalog and Orca's host does the final check.
@@ -34,7 +38,7 @@ make install                # copies both to ~/.local/bin
 ## CLI
 
 ```sh
-bloody-hell list bots|projects|agents|models|providers [--agent A] [--provider P] [--json]
+bloody-hell list bots|projects|agents|models|providers [--agent A] [--provider P] [--filter TEXT] [--json]
 bloody-hell set bots     --bot Kirito,Eva --provider alibaba --model glm-5.1 --dry-run --json
 bloody-hell set bots     --all --agent opencode2 --model alibaba/glm-5.1
 bloody-hell set projects --project web,api --agent opencode --model alibaba/glm-5.1
@@ -63,7 +67,7 @@ With `--json` every result has `"ok"`; failures print `{"ok":false,"error":{"cod
 bloody-hell-gui [--fixtures DIR] [--state FILE]
 ```
 
-Dry-run is on by default. With it on, Apply only prints the plan.
+The filter box narrows the provider and model lists while you type (case-insensitive substring). Dry-run is on by default. With it on, Apply only prints the plan.
 
 ## Tests
 

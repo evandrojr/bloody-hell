@@ -11,11 +11,20 @@ check() { # name expected-exit actual-exit
 has() { # name needle haystack
   case "$3" in *"$2"*) echo "ok   $1" ;; *) echo "FAIL $1: missing '$2' in: $3"; fail=1 ;; esac
 }
+export KIRO_CLI_COMMAND="$root/tests/fake-kiro"
 fx="--fixtures $root/core/fixtures --state $tmp/state.json"
 
 out=$("$bh" $fx --json list bots); check "list bots" 0 $?; has "list bots json" '"count":3' "$out"
 out=$("$bh" $fx --json list providers); has "providers" '"name":"alibaba","models":2' "$out"
 out=$("$bh" $fx --json list models --provider deepseek); has "models filter" '"count":1' "$out"
+out=$("$bh" $fx --json list models --agent kiro); has "kiro models" '"id":"kiro/claude-opus-5"' "$out"
+out=$("$bh" $fx --json list models --filter OPUS); has "filter" '"count":1' "$out"
+out=$("$bh" $fx --json list providers); has "kiro provider" '"name":"kiro","models":3' "$out"
+out=$(ORCA_CLI_COMMAND="$root/tests/fake-orca" "$bh" --state $tmp/s.json --json list bots); has "ORCA_CLI_COMMAND" '"count":3' "$out"
+out=$(BLOODY_HELL_ORCA=/nonexistent/orca "$bh" --state $tmp/s.json --json list bots); check "missing orca" 1 $?
+has "real error shown" 'could not run' "$out"
+out=$(BLOODY_HELL_ORCA=/bin/echo "$bh" --state $tmp/s.json --json list bots); check "garbage output" 1 $?
+has "garbage shown" 'unexpected output' "$out"
 out=$("$bh" $fx --json set bots --bot Alfa,Beta --provider alibaba --model glm-5.1 --dry-run); check "dry-run" 0 $?
 has "dry-run plan" '"status":"planned"' "$out"
 [ ! -e "$tmp/state.json" ] && echo "ok   dry-run writes nothing" || { echo "FAIL dry-run wrote state"; fail=1; }
@@ -27,11 +36,14 @@ out=$("$bh" $fx --json set bots --all --model alibaba/glm-5.1); check "fixtures 
 out=$("$bh" --bogus 2>&1); check "bad option" 2 $?
 
 # real apply path, with a fake orca on the other end
+export KIRO_CLI_COMMAND="$root/tests/fake-kiro"
 export BLOODY_HELL_ORCA="$root/tests/fake-orca" FAKE_ORCA_LOG="$tmp/orca.log"
 st="--state $tmp/apply.json"
 out=$("$bh" $st --json set bots --bot Alfa,Gama --model deepseek/deepseek-chat); check "apply" 0 $?
 has "apply logged" "bot set --bot Alfa --model deepseek/deepseek-chat" "$(cat "$tmp/orca.log")"
 out=$("$bh" $st --json list bots); has "state overlay" '"model":"deepseek/deepseek-chat"' "$out"
+out=$("$bh" $st --json set bots --bot Beta --agent kiro --model kiro/claude-opus-5); check "kiro set" 0 $?
+has "kiro native id" "bot set --bot Beta --agent kiro --model claude-opus-5" "$(cat "$tmp/orca.log")"
 out=$("$bh" $st --json set projects --project web --agent opencode --model alibaba/glm-5.1); check "project set" 0 $?
 out=$("$bh" $st --json launch --project web --prompt hi --dry-run); check "launch dry-run" 0 $?
 has "launch worktree" 'path:/work/web' "$out"
