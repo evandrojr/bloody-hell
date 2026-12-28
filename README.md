@@ -179,6 +179,38 @@ bloody-hell group create Time --kind bots --member Ana,Bia
 bloody-hell launch --project web --prompt 'rode os testes' --dry-run
 ```
 
+### Grupos de bots pela CLI
+
+Crie o grupo e depois aplique agente/modelo a ele:
+
+```sh
+# 1. Criar o grupo com os membros
+bloody-hell group create Time --kind bots --member Ana,Bia
+
+# 2. Aplicar agente/modelo ao grupo (teste antes com --dry-run)
+bloody-hell set bots --group Time --agent kiro --provider kiro --dry-run
+bloody-hell set bots --group Time --agent kiro --provider kiro          # kiro/auto
+bloody-hell set bots --group Time --model deepseek/deepseek-chat --skip-incompatible
+```
+
+Gerenciar grupos:
+
+```sh
+bloody-hell group list --kind bots
+bloody-hell group show Time --kind bots
+bloody-hell group add Time --kind bots --member Carla
+bloody-hell group remove Time --kind bots --member Bia
+bloody-hell group rename Time Equipe --kind bots
+bloody-hell group delete Equipe --kind bots
+```
+
+- `--group` é repetível e soma-se a `--bot`: `--group A --group B --bot Eva` aplica a todos de A e B mais Eva.
+- Sem `--skip-incompatible`, se algum bot não aceitar o modelo nada é aplicado (exit 3).
+- CLI e GUI usam o mesmo arquivo de grupos; um grupo criado na GUI funciona na CLI. `BLOODY_HELL_GROUPS`
+  aponta para outro arquivo.
+- Se `bloody-hell` não estiver no `PATH`, use `bin/bloody-hell` no checkout. Se a CLI não achar o `orca`,
+  exporte `BLOODY_HELL_ORCA` com o caminho dele.
+
 - Nomes não diferenciam maiúsculas e casam por nome ou id. Projetos também casam por caminho do checkout.
 - `--group` é repetível e soma-se a `--bot`/`--project`. Membros que não existem mais são ignorados com aviso
   (e continuam no arquivo).
