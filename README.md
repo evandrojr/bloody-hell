@@ -7,6 +7,8 @@ CLI for agents (`--json`, `--dry-run`, stable exit codes). It is written in
 
 ---
 
+![Tela do bloody-hell: seleção em lote de bots, projetos, agentes, provedores e modelos](docs/screenshot.png)
+
 bloody-hell é uma ferramenta para escolher **agente, provedor e modelo** de vários bots e projetos do Orca
 de uma vez (seleção em lote). Tem duas interfaces:
 
