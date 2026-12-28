@@ -73,7 +73,7 @@ bloody-hell-gui [--fixtures DIR] [--state FILE]
 
 The filter box narrows the provider and model lists while you type (case-insensitive substring). Keyboard: Up/Down move the `>` cursor in the focused list, Left/Right or Tab/Shift+Tab change panel
 (`[*]` marks it), Enter toggles a bot or project, picks an agent, provider or model, or presses the
-action under the cursor. Tab reaches the filter box, which keeps taking text. The GUI starts in REAL mode (Apply runs orca); the "Dry-run" switch turns it off, and a coloured badge at the top always says `MODE: REAL` or `MODE: DRY-RUN` (with `--fixtures` it is always dry-run).
+action under the cursor. Tab reaches the filter box, which keeps taking text. Apply stays disabled (grey, with a "Apply disabled: ..." line saying what is missing) until an agent, provider, model or effort is chosen and at least one bot or project is ticked; Enter on it does nothing then. The GUI starts in REAL mode (Apply runs orca); the "Dry-run" switch turns it off, and a coloured badge at the top always says `MODE: REAL` or `MODE: DRY-RUN` (with `--fixtures` it is always dry-run).
 Choosing the kiro provider or agent preselects `kiro/auto`.
 The top bar and the action row have Minimize and Close. Close quits (`cmds.quit()`). `ui` has no minimize call, so Minimize
 works by session: X11 uses `xdotool`; GNOME on Wayland binds `<Super>h` for about half a second, presses it through

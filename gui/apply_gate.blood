@@ -1,0 +1,19 @@
+namespace bloody_hell_gui
+
+pub const NEED_CHOICE: str = "Choose an agent, provider, model or effort"
+pub const NEED_TARGETS: str = "Select bots or projects"
+
+/// Why Apply cannot run yet, or `""` when it can. Pure: `chose` is whether an agent, provider,
+/// model or effort was picked, `targets` how many bots and projects are ticked.
+pub fn can_apply(chose: bool, targets: u64) -> str {
+    let missing: Vec<str> = []
+    if !chose { missing.push(NEED_CHOICE.clone()) }
+    if targets == 0 { missing.push(NEED_TARGETS.clone()) }
+    std.text.join(missing, " and ")
+}
+
+/// `can_apply` for the window state.
+pub fn apply_block(s: Gui) -> str {
+    let chose = s.agent != 0 || s.provider != "" || s.model != "" || s.effort != ""
+    can_apply(chose, count_on(s.bots) + count_on(s.projects))
+}

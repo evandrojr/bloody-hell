@@ -82,6 +82,11 @@ has "log has failure" "ERROR cli set bots bot Alfa failed" "$(cat "$tmp/gui.log"
 has "log timestamp" "T" "$(head -1 "$tmp/gui.log")"
 out=$(XDG_STATE_HOME="$tmp/xdg" BLOODY_HELL_LOG= "$bh" log-path); has "xdg state" "$tmp/xdg/bloody-hell/gui.log" "$out"
 
+: > "$tmp/orca.log"
+out=$("$bh" --state $tmp/r0.json --json set bots --bot Alfa); check "nothing to set" 2 $?
+out=$("$bh" --state $tmp/r0.json --json set bots --model deepseek/deepseek-chat); check "no targets" 2 $?
+[ ! -s "$tmp/orca.log" ] && echo "ok   nothing-to-apply runs no orca command" || { echo "FAIL orca ran with nothing to apply"; fail=1; }
+
 # real runs: each command is awaited; status comes from the exit code and orca's JSON answer
 export FAKE_ORCA_STATE="$tmp/fake-orca-state2.json"
 out=$("$bh" --state $tmp/r.json --json set bots --bot Alfa --model deepseek/deepseek-chat); check "real apply" 0 $?

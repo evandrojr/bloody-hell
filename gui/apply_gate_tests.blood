@@ -1,0 +1,58 @@
+namespace bloody_hell_gui
+
+test "can_apply names what is missing" {
+    assert can_apply(true, 3) == ""
+    assert can_apply(false, 3) == "Choose an agent, provider, model or effort"
+    assert can_apply(true, 0) == "Select bots or projects"
+    assert can_apply(false, 0) == "Choose an agent, provider, model or effort and Select bots or projects"
+}
+
+test "apply_block follows the window state" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        assert apply_block(g) == can_apply(false, 0)
+        g.bots[1] = true
+        assert apply_block(g) == NEED_CHOICE
+        g.provider = "kiro"
+        assert apply_block(g) == ""
+        g.provider = ""
+        g.effort = "high"
+        assert apply_block(g) == ""
+        g.effort = ""
+        g.agent = 2
+        assert apply_block(g) == ""
+        g.bots[1] = false
+        assert apply_block(g) == NEED_TARGETS
+        g.projects[0] = true
+        g.agent = 0
+        g.model = "kiro/auto"
+        assert apply_block(g) == ""
+    }
+}
+
+test "owner case: a group selected but nothing chosen runs no orca command, by click or by keyboard" {
+    provide { std.sys.Host } {
+        let patch = fake_env("gate", "X=1")?
+        provide { std.sys.Env.Overlay(patch) } {
+            std.sys.write_text("/tmp/bh-gui-real/gui-state.json", "")?
+            let g = real_gui()?
+            g.model = ""
+            try_apply(mut g)
+            assert g.notice == "Apply disabled: Choose an agent, provider, model or effort"
+            assert g.log.len() == 0
+            g.panel = PANEL_ACTIONS
+            g.cursors[PANEL_ACTIONS] = 2
+            activate(mut g)
+            assert g.notice.starts_with("Apply disabled")
+            set_all(mut g.bots, false)
+            g.model = "deepseek/deepseek-chat"
+            try_apply(mut g)
+            assert g.notice == "Apply disabled: Select bots or projects"
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/gate/orca.log")? == ""
+            g.bots[0] = true
+            try_apply(mut g)
+            assert g.notice.starts_with("MODE REAL: 1 applied")
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/gate/orca.log")?.lines().len() == 1
+        }
+    }
+}

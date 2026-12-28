@@ -339,7 +339,8 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
         v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             ui.kit.switch(mut v, "dry", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 0, "Dry-run (on = nothing changes)"), s.dry, Msg.ToggleDry, theme)
             ui.kit.button(mut v, "preview", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 1, "Preview plan"), ui.kit.ButtonStyle {}, theme, Msg.Preview)
-            ui.kit.button(mut v, "apply", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 2, apply_label(s.dry, is_fixture_source(s.source))), ui.kit.ButtonStyle { kind: .Primary }, theme, Msg.Apply)
+            ui.kit.button(mut v, "apply", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 2, apply_label(s.dry, is_fixture_source(s.source))), ui.kit.ButtonStyle { kind: .Primary, disabled: apply_block(s) != "" }, theme, Msg.Apply)
+            if apply_block(s) != "" { ui.kit.badge(mut v, "apply-why", "Apply disabled: ${apply_block(s)}", ui.kit.BadgeTone.Warn, theme) }
             ui.kit.button(mut v, "reload", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 3, "Reload"), ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.Reload)
             ui.kit.switch(mut v, "skip", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 8, "Skip incompatible"), s.skip, Msg.ToggleSkip, theme)
             ui.kit.button(mut v, "copy-out", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 4, "Copy output"), ui.kit.ButtonStyle {}, theme, Msg.CopyOutput)
@@ -435,6 +436,17 @@ pub fn handle_nav(mut s: Gui, key: NavKey) -> NavOutcome {
 }
 
 /// Enter on the row under the cursor of the focused panel.
+/// Apply, unless `apply_block` says there is nothing to apply or nobody to apply it to: then
+/// nothing runs and the reason is shown.
+pub fn try_apply(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let why = apply_block(s)
+    if why != "" {
+        s.notice = "Apply disabled: $why"
+        return
+    }
+    run_plan(mut s, true)
+}
+
 pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let c = cur(s, s.panel)
     let vb = visible_bots(s)
@@ -450,7 +462,7 @@ pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, st
     else if s.panel == PANEL_ACTIONS {
         if c == 0 { s.dry = !s.dry }
         else if c == 1 { run_plan(mut s, false) }
-        else if c == 2 { run_plan(mut s, true) }
+        else if c == 2 { try_apply(mut s) }
         else if c == 3 { reload(mut s) }
         else if c == 4 { s.notice = copy_text(output_text(s.log)) }
         else if c == 5 { s.notice = copy_text(s.log_path) }
@@ -536,7 +548,7 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         Msg.ProjectFilter { change } => { let _ = s.proj_filter.apply_change(change) },
         Msg.ToggleDry => s.dry = !s.dry,
         Msg.Preview => run_plan(mut s, false),
-        Msg.Apply => run_plan(mut s, true),
+        Msg.Apply => try_apply(mut s),
         Msg.Reload => reload(mut s),
         Msg.Minimize => s.notice = minimize_window(),
         Msg.Close => cmds.quit(),
