@@ -1,0 +1,100 @@
+namespace bloody_hell_gui
+
+test "window_size parses WxH and keeps the minimum" {
+    assert window_size("") == (1360.0, 900.0)
+    assert window_size("1920x1080") == (1920.0, 1080.0)
+    assert window_size("800x500") == (MIN_W, MIN_H)
+    assert window_size("junk") == (1360.0, 900.0)
+}
+
+test "layout grows with the window and stays within bounds" {
+    let small = layout_for(MIN_W, MIN_H)
+    let big = layout_for(2560.0, 1440.0)
+    assert small.agent_w >= 150.0 && small.provider_w >= 230.0
+    assert big.provider_w > small.provider_w && big.groups_h > small.groups_h && big.log_h > small.log_h
+    assert big.agent_w <= 190.0 && big.provider_w <= 330.0 && big.groups_h <= 260.0 && big.log_h <= 320.0
+}
+
+test "labels are short and the cursor detail line shows the full text" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        assert bot_label(g.cat.bots[0]) == "Alfa · opencode2"
+        g.cat.bots[0].model = "alibaba/glm-5.1"
+        assert bot_label(g.cat.bots[0]) == "Alfa · opencode2 · alibaba/glm-5.1"
+        assert project_label(g.cat.projects[0]) == "web"
+        g.panel = PANEL_BOTS
+        g.cursors[PANEL_BOTS] = 1
+        assert cursor_detail(g).starts_with("Bot: Beta | agent hermes | model default")
+        g.panel = PANEL_PROJECTS
+        g.cursors[PANEL_PROJECTS] = 1
+        assert cursor_detail(g).contains("/work/api")
+        g.panel = PANEL_MODELS
+        g.cursors[PANEL_MODELS] = 2
+        assert cursor_detail(g).starts_with("Model: alibaba/deepseek-v4-pro")
+        g.cursors[PANEL_MODELS] = 0
+        assert cursor_detail(g) == ""
+    }
+}
+
+test "a real Apply runs one bot per step with progress, Apply disabled while it runs" {
+    provide { std.sys.Host } {
+        let patch = fake_env("steps", "X=1")?
+        provide { std.sys.Env.Overlay(patch) } {
+            std.sys.write_text("/tmp/bh-gui-real/gui-state.json", "")?
+            let g = real_gui()?
+            g.bots[1] = true
+            assert start_or_block(mut g)
+            assert g.job.active && g.job.total == 3 && g.job.done == 0
+            assert apply_block(g) == "Applying 1 of 3"
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/steps/orca.log")? == ""
+            assert step_apply(mut g)
+            assert g.job.done == 1 && apply_block(g) == "Applying 2 of 3"
+            assert g.notice == "Applying 2 of 3"
+            assert g.log.len() == 1 && g.log[0].contains("[applied] bot Alfa exit 0 in")
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/steps/orca.log")?.lines().len() == 1
+            try_apply(mut g)
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/steps/orca.log")?.lines().len() == 1
+            assert step_apply(mut g)
+            assert !step_apply(mut g)
+            assert !g.job.active
+            assert g.notice == "MODE REAL: 3 applied, 0 failed"
+            let text = std.text.join(g.log, "\n")
+            assert text.contains("APPLY (REAL) set bots") && text.contains("=> 3 applied, 0 failed")
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/steps/orca.log")?.lines().len() == 3
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/steps/bh.log")?.contains("summary: 3 applied, 0 failed")
+            assert !g.job.active && apply_block(g) == NEED_TARGETS
+        }
+    }
+}
+
+test "a refused batch never starts a job; failures are reported per bot" {
+    provide { std.sys.Host } {
+        let patch = fake_env("steps-fail", "FAKE_ORCA_FAIL=1")?
+        provide { std.sys.Env.Overlay(patch) } {
+            std.sys.write_text("/tmp/bh-gui-real/gui-state.json", "")?
+            let g = real_gui()?
+            g.bots[3] = true
+            g.model = "deepseek/deepseek-chat"
+            assert start_or_block(mut g)
+            assert g.job.total == 0
+            assert !step_apply(mut g)
+            assert std.text.join(g.log, "\n").contains("`Delta` (agent kiro)")
+            let h = real_gui()?
+            assert start_or_block(mut h)
+            loop { if !step_apply(mut h) { break } }
+            assert h.notice == "MODE REAL: 0 applied, 2 failed (see the output below)"
+            assert std.text.join(h.log, "\n").contains("[failed] bot Alfa")
+        }
+    }
+}
+
+test "progress_text and next_pending" {
+    let j = Job.idle()
+    assert progress_text(j) == ""
+    j.active = true
+    j.total = 15
+    j.done = 2
+    j.current = "Kirito"
+    assert progress_text(j) == "Applying 3 of 15: Kirito"
+    assert next_pending([]).is_none()
+}

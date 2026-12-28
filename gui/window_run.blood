@@ -1,0 +1,104 @@
+namespace bloody_hell_gui
+
+pub const MIN_W: f32 = 1100.0
+pub const MIN_H: f32 = 720.0
+
+/// Window size from `BLOODY_HELL_WINDOW=WxH` (points), else 1360x900; never below the minimum.
+pub fn window_size(spec: str) -> (f32, f32) {
+    let x = spec.find("x") ?? std.u64.MAX
+    let w: f32 = 1360.0
+    let h: f32 = 900.0
+    if x != std.u64.MAX {
+        let pw = try { std.num.parse_u64(spec[0..x].clone())? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+        let ph = try { std.num.parse_u64(spec[x + 1..spec.len()].clone())? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+        if pw > 0 && ph > 0 { w = pw.to_f64().to_f32(); h = ph.to_f64().to_f32() }
+    }
+    (if w < MIN_W { MIN_W } else { w }, if h < MIN_H { MIN_H } else { h })
+}
+
+/// `ui.app.run` with a resizable standard window that has a minimum size (the stock `run` sets
+/// none), so the window can be resized and maximized but not squeezed below a usable layout.
+pub fn run_window<S, Msg: std.Clone + std.Storable>(
+    title: str,
+    w: f32,
+    h: f32,
+    move state: S,
+    draw: |S, mut ui.View<Msg>| -> (),
+    on: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),
+) -> u8 from {} needs { ui.WindowHost } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let s = move state
+    let opened = false
+    let clean = true
+    defer { if !clean { r.abort_turn() } }
+    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w, h }, min: .Some(ui.app.Size { w: MIN_W, h: MIN_H }) } }
+    while !r.should_exit() {
+        clean = false
+        r.sh.clear()
+        r.sh.window_with(ui.app.MAIN, title, spec)
+        r.reconcile_windows()
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
+            opened = true
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { clean = true; return 0u8 }
+                    let qp = r.maybe_queue_quit()
+                    if !(qp is .Done) {
+                        pump = move qp
+                        continue
+                    }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        draw(s, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    on(mut s, move msg, mut sink)
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => {
+                    pump = .Done
+                }
+            }
+        }
+        clean = true
+    }
+    0u8
+}
+
+/// Sizes that follow the window: fixed columns and the group/output panels grow with it, the
+/// bot, project and model lists take the rest.
+@derive(Copy, Eq, Show)
+pub struct Layout {
+    agent_w: f32,
+    provider_w: f32,
+    groups_h: f32,
+    log_h: f32,
+}
+
+fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn layout_for(w: f32, h: f32) -> Layout {
+    Layout {
+        agent_w: clampf(w * 0.11, 150.0, 190.0),
+        provider_w: clampf(w * 0.17, 230.0, 330.0),
+        groups_h: clampf(h * 0.17, 120.0, 260.0),
+        log_h: clampf(h * 0.14, 80.0, 320.0),
+    }
+}

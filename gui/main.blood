@@ -23,6 +23,7 @@ pub enum Msg {
     ProjectFilter { change: ui.FieldChange },
     CopyOutput,
     CopyLogPath,
+    ApplyStep { seq: u64 },
     ToggleSkip,
     GroupName { change: ui.FieldChange },
     BotGroup { i: u64 },
@@ -59,10 +60,12 @@ pub struct Gui {
     compat: str,
     effort: str,
     log: Vec<str>,
+    job: Job,
     panel: u64,
     cursors: Vec<u64>,
     notice: str,
     want_quit: bool,
+    want_step: bool,
 }
 
 fn flags(n: u64) -> Vec<bool> {
@@ -137,6 +140,12 @@ fn run_plan(mut s: Gui, apply: bool) needs { std.sys.Process, std.sys.Fs, std.sy
     let reqs = build_requests(s)
     if reqs.len() == 0 { s.log.push("select at least one bot or project"); return }
     let dry = s.dry || !apply
+    if !dry {
+        // Same steps as the window takes, run back to back.
+        start_apply(mut s)
+        loop { if !step_apply(mut s) { break } }
+        return
+    }
     let read_only = match s.source { bloody_hell.Source.Fixture { .. } => true, bloody_hell.Source.Live => false }
     if read_only && !dry { s.log.push("fixtures are read-only: switch on dry-run"); return }
     let st = try { bloody_hell.read_state(s.state_path)? } catch { bloody_hell.AppError { .. } => bloody_hell.State { prefs: [] } }
@@ -240,6 +249,7 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
     let vbots = visible_bots(s)
     let vprojects = visible_projects(s)
     let fp = s.panel
+    let lay = layout_for(v.width(), v.height())
     v.col("root", ui.Box { gap: 10.0, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
         bind_nav(mut v)
         v.row("titlebar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -250,8 +260,8 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
         }
         ui.kit.field(mut v, "filter", mark_heading(fp, PANEL_FILTER, "Filter providers and models (type to narrow the lists)"), s.filter, theme, { move c => Msg.Filter { change: c } })
         v.row("cols", ui.Box { gap: 12.0, h: .Fill }) { mut v =>
-            v.col("bots", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-                ui.kit.section_heading(mut v, "bots-h", mark_heading(fp, PANEL_BOTS, "Bots (${count_on(s.bots)} selected, ${vbots.len()}/${s.cat.bots.len()} shown)"), theme)
+            v.col("bots", ui.Box { gap: 4.0, h: .Fill, min_w: 220.0 }) { mut v =>
+                ui.kit.section_heading(mut v, "bots-h", mark_heading(fp, PANEL_BOTS, "Bots ${count_on(s.bots)} sel · ${vbots.len()}/${s.cat.bots.len()}"), theme)
                 ui.kit.field(mut v, "bot-filter", mark_heading(fp, PANEL_BOT_FILTER, "Filter bots"), s.bot_filter, theme, { move c => Msg.BotFilter { change: c } })
                 v.row("bots-b", ui.Box { gap: 6.0 }) { mut v =>
                     ui.kit.button(mut v, "bots-all", "All shown", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.BotsAll)
@@ -261,13 +271,12 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
                     for k in 0..vbots.len() {
                         let i = vbots[k]
                         let b = s.cat.bots[i]
-                        let m = if b.model == "" { "default model" } else { b.model.clone() }
-                        ui.kit.checkbox(mut v, "bot$i", mark_row(fp, PANEL_BOTS, cur(s, PANEL_BOTS), k, "${b.name}  [${b.agent}] $m"), check(s.bots[i]), Msg.ToggleBot { i }, theme)
+                        ui.kit.checkbox(mut v, "bot$i", mark_row(fp, PANEL_BOTS, cur(s, PANEL_BOTS), k, bot_label(b)), check(s.bots[i]), Msg.ToggleBot { i }, theme)
                     }
                 }
             }
-            v.col("projects", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-                ui.kit.section_heading(mut v, "proj-h", mark_heading(fp, PANEL_PROJECTS, "Projects (${count_on(s.projects)} selected, ${vprojects.len()}/${s.cat.projects.len()} shown)"), theme)
+            v.col("projects", ui.Box { gap: 4.0, h: .Fill, min_w: 180.0 }) { mut v =>
+                ui.kit.section_heading(mut v, "proj-h", mark_heading(fp, PANEL_PROJECTS, "Projects ${count_on(s.projects)} sel · ${vprojects.len()}/${s.cat.projects.len()}"), theme)
                 ui.kit.field(mut v, "proj-filter", mark_heading(fp, PANEL_PROJECT_FILTER, "Filter projects"), s.proj_filter, theme, { move c => Msg.ProjectFilter { change: c } })
                 v.row("proj-b", ui.Box { gap: 6.0 }) { mut v =>
                     ui.kit.button(mut v, "proj-all", "All shown", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.ProjectsAll)
@@ -277,12 +286,11 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
                     for k in 0..vprojects.len() {
                         let i = vprojects[k]
                         let p = s.cat.projects[i]
-                        let m = if p.model == "" { "default model" } else { p.model.clone() }
-                        ui.kit.checkbox(mut v, "proj$i", mark_row(fp, PANEL_PROJECTS, cur(s, PANEL_PROJECTS), k, "${p.name}  $m"), check(s.projects[i]), Msg.ToggleProject { i }, theme)
+                        ui.kit.checkbox(mut v, "proj$i", mark_row(fp, PANEL_PROJECTS, cur(s, PANEL_PROJECTS), k, project_label(p)), check(s.projects[i]), Msg.ToggleProject { i }, theme)
                     }
                 }
             }
-            v.col("agents", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+            v.col("agents", ui.Box { gap: 4.0, h: .Fill, w: .Fixed { pt: lay.agent_w } }) { mut v =>
                 ui.kit.section_heading(mut v, "agent-h", mark_heading(fp, PANEL_AGENTS, "Agent"), theme)
                 v.scroll("agent-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
                     ui.kit.radio_row(mut v, "agent-keep", mark_row(fp, PANEL_AGENTS, cur(s, PANEL_AGENTS), 0, "(keep current)"), s.agent == 0, Msg.PickAgent { i: 0 }, theme)
@@ -291,7 +299,7 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            v.col("provs", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+            v.col("provs", ui.Box { gap: 4.0, h: .Fill, w: .Fixed { pt: lay.provider_w } }) { mut v =>
                 ui.kit.section_heading(mut v, "prov-h", mark_heading(fp, PANEL_PROVIDERS, "Provider"), theme)
                 v.scroll("prov-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
                     ui.kit.radio_row(mut v, "prov-any", mark_row(fp, PANEL_PROVIDERS, cur(s, PANEL_PROVIDERS), 0, "(any)"), s.provider == "", Msg.PickProvider { i: 0 }, theme)
@@ -300,7 +308,7 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            v.col("models", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+            v.col("models", ui.Box { gap: 4.0, h: .Fill, min_w: 240.0 }) { mut v =>
                 ui.kit.section_heading(mut v, "model-h", mark_heading(fp, PANEL_MODELS, "Model (${models.len()})"), theme)
                 v.scroll("model-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
                     ui.kit.radio_row(mut v, "model-keep", mark_row(fp, PANEL_MODELS, cur(s, PANEL_MODELS), 0, "(keep current)"), s.model == "", Msg.PickModel { i: 0 }, theme)
@@ -310,13 +318,20 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
                 }
             }
         }
-        v.row("groups", ui.Box { gap: 12.0, h: .Fixed { pt: 190.0 } }) { mut v =>
+        let full = cursor_detail(s)
+        if full != "" { v.label(full) }
+        v.row("groups", ui.Box { gap: 12.0, h: .Fixed { pt: lay.groups_h } }) { mut v =>
             v.col("g-actions", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-                ui.kit.section_heading(mut v, "g-h", mark_heading(fp, PANEL_GROUP_ACTIONS, "Groups: buttons act on ${s.gkind} group `${current_group(s, s.gkind)}`"), theme)
-                ui.kit.field(mut v, "group-name", mark_heading(fp, PANEL_GROUP_NAME, "Group name (for Create/Rename; also filters the group lists)"), s.group_name, theme, { move c => Msg.GroupName { change: c } })
-                v.scroll("g-btns", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
-                    let labels: Vec<str> = ["Create from selection", "Rename to name box", "Delete group", "Add selection to group", "Remove selection from group", "Switch kind (bots/projects)"]
-                    for k in 0..labels.len() {
+                ui.kit.section_heading(mut v, "g-h", mark_heading(fp, PANEL_GROUP_ACTIONS, "Groups (${s.gkind}): `${current_group(s, s.gkind)}`"), theme)
+                ui.kit.field(mut v, "group-name", mark_heading(fp, PANEL_GROUP_NAME, "Group name (create / rename / filter)"), s.group_name, theme, { move c => Msg.GroupName { change: c } })
+                let labels: Vec<str> = ["Create", "Rename", "Delete", "Add selected", "Remove selected", "Switch kind"]
+                v.row("g-btns1", ui.Box { gap: 6.0 }) { mut v =>
+                    for k in 0..3 {
+                        ui.kit.button(mut v, "gbtn$k", mark_row(fp, PANEL_GROUP_ACTIONS, cur(s, PANEL_GROUP_ACTIONS), k, labels[k].clone()), ui.kit.ButtonStyle { size: .Sm }, theme, Msg.GroupAction { which: k })
+                    }
+                }
+                v.row("g-btns2", ui.Box { gap: 6.0 }) { mut v =>
+                    for k in 3..6 {
                         ui.kit.button(mut v, "gbtn$k", mark_row(fp, PANEL_GROUP_ACTIONS, cur(s, PANEL_GROUP_ACTIONS), k, labels[k].clone()), ui.kit.ButtonStyle { size: .Sm }, theme, Msg.GroupAction { which: k })
                     }
                 }
@@ -337,14 +352,16 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
             }
         }
         v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            ui.kit.switch(mut v, "dry", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 0, "Dry-run (on = nothing changes)"), s.dry, Msg.ToggleDry, theme)
-            ui.kit.button(mut v, "preview", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 1, "Preview plan"), ui.kit.ButtonStyle {}, theme, Msg.Preview)
+            v.row("dry-w", ui.Box { w: .Fixed { pt: 150.0 } }) { mut v => ui.kit.switch(mut v, "dry", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 0, "Dry-run"), s.dry, Msg.ToggleDry, theme) }
+            v.row("skip-w", ui.Box { w: .Fixed { pt: 210.0 } }) { mut v => ui.kit.switch(mut v, "skip", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 8, "Skip incompatible"), s.skip, Msg.ToggleSkip, theme) }
+            ui.kit.button(mut v, "preview", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 1, "Preview plan"), ui.kit.ButtonStyle { disabled: s.job.active }, theme, Msg.Preview)
             ui.kit.button(mut v, "apply", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 2, apply_label(s.dry, is_fixture_source(s.source))), ui.kit.ButtonStyle { kind: .Primary, disabled: apply_block(s) != "" }, theme, Msg.Apply)
-            if apply_block(s) != "" { ui.kit.badge(mut v, "apply-why", "Apply disabled: ${apply_block(s)}", ui.kit.BadgeTone.Warn, theme) }
-            ui.kit.button(mut v, "reload", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 3, "Reload"), ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.Reload)
-            ui.kit.switch(mut v, "skip", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 8, "Skip incompatible"), s.skip, Msg.ToggleSkip, theme)
+            ui.kit.button(mut v, "reload", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 3, "Reload"), ui.kit.ButtonStyle { kind: .Ghost, disabled: s.job.active }, theme, Msg.Reload)
             ui.kit.button(mut v, "copy-out", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 4, "Copy output"), ui.kit.ButtonStyle {}, theme, Msg.CopyOutput)
             ui.kit.button(mut v, "copy-log", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 5, "Copy log path"), ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.CopyLogPath)
+        }
+        if apply_block(s) != "" {
+            ui.kit.badge(mut v, "apply-why", if s.job.active { progress_text(s.job) } else { "Apply disabled: ${apply_block(s)}" }, if s.job.active { ui.kit.BadgeTone.Accent } else { ui.kit.BadgeTone.Warn }, theme)
         }
         if s.compat != "" { v.label(s.compat.clone()) }
         let err = error_text(s.log)
@@ -354,7 +371,7 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
                 if s.notice != "" { v.label(s.notice.clone()) }
             }
         }
-        v.scroll("log", ui.Box { gap: 1.0, h: .Fixed { pt: 150.0 } }) { mut v =>
+        v.scroll("log", ui.Box { gap: 1.0, h: .Fixed { pt: lay.log_h } }) { mut v =>
             for i in 0..s.log.len() { v.label(s.log[i].clone()) }
         }
         v.label("Log file: ${s.log_path}")
@@ -385,10 +402,11 @@ pub fn main() -> u8 {
             log_path: bloody_hell.log_path(),
             groups: groups, groups_path: gpath, groups_error: gerr, group_name: ui.TextField {},
             gsel_bots: "", gsel_proj: "", gkind: "bots", glog: "",
-            dry: dir != "", skip: false, compat: "", effort: "", log: [], panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false,
+            dry: dir != "", skip: false, compat: "", effort: "", log: [], job: Job.idle(), panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false, want_step: false,
         }
         provide { ui.WindowHost } {
-            ui.app.run("bloody-hell", 1280.0, 900.0, gui, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
+            let size = window_size(std.sys.Env.var("BLOODY_HELL_WINDOW") ?? "")
+            run_window("bloody-hell", size.0, size.1, gui, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
         }
     }
 }
@@ -438,6 +456,28 @@ pub fn handle_nav(mut s: Gui, key: NavKey) -> NavOutcome {
 /// Enter on the row under the cursor of the focused panel.
 /// Apply, unless `apply_block` says there is nothing to apply or nobody to apply it to: then
 /// nothing runs and the reason is shown.
+/// Starts a real Apply in the window: plans it now and runs one bot per `ApplyStep` message so the
+/// window redraws between bots. Dry-run runs at once (no commands). Returns true when steps must
+/// be scheduled.
+pub fn start_or_block(mut s: Gui) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let why = apply_block(s)
+    if why != "" { s.notice = "Apply disabled: $why"; return false }
+    if s.dry || is_fixture_source(s.source) { run_plan(mut s, true); return false }
+    start_apply(mut s)
+    s.job.active
+}
+
+/// Arms the timer for the next bot. Every timer carries the job's sequence number, so a timer the
+/// runner drops can be replaced (see `on`) without two steps running for one timer.
+fn schedule_step(mut s: Gui, mut cmds: ui.Cmds<Msg>) {
+    s.job.seq += 1
+    cmds.after(std.time.millis(STEP_GAP_MS), Msg.ApplyStep { seq: s.job.seq })
+}
+
+fn start_apply_async(mut s: Gui, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if start_or_block(mut s) { schedule_step(mut s, mut cmds) }
+}
+
 pub fn try_apply(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let why = apply_block(s)
     if why != "" {
@@ -462,7 +502,7 @@ pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, st
     else if s.panel == PANEL_ACTIONS {
         if c == 0 { s.dry = !s.dry }
         else if c == 1 { run_plan(mut s, false) }
-        else if c == 2 { try_apply(mut s) }
+        else if c == 2 { s.want_step = start_or_block(mut s) }
         else if c == 3 { reload(mut s) }
         else if c == 4 { s.notice = copy_text(output_text(s.log)) }
         else if c == 5 { s.notice = copy_text(s.log_path) }
@@ -498,6 +538,7 @@ fn msg_name(msg: Msg) -> str {
         Msg.CopyOutput => "copy output",
         Msg.CopyLogPath => "copy log path",
         Msg.ToggleSkip => "toggle skip incompatible",
+        Msg.ApplyStep { .. } => "",
         Msg.GroupName { .. } => "",
         Msg.BotGroup { i } => "bot group row $i",
         Msg.ProjGroup { i } => "project group row $i",
@@ -516,11 +557,12 @@ fn log_outcome(s: Gui, name: str, before: str) needs { std.sys.Fs, std.sys.Env, 
         for line in s.log { if line.starts_with("error") || line.contains("read-only") || line.starts_with("select at least") || line.starts_with("DIVERGED") { bloody_hell.log_line("ERROR", "gui apply: $line") } }
     }
     if s.glog != "" { bloody_hell.log_line(if s.glog.starts_with("group failed") { "WARN" } else { "INFO" }, "gui ${s.glog}") }
-    if s.glog == "" && s.notice != before && s.notice != "" && s.notice != "copied" { bloody_hell.log_line("WARN", "gui $name: ${s.notice}") }
+    if name != "" && s.glog == "" && s.notice != before && s.notice != "" && s.notice != "copied" { bloody_hell.log_line("WARN", "gui $name: ${s.notice}") }
 }
 
 fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let name = msg_name(msg)
+    let rearm = s.job.active && !(msg is Msg.ApplyStep { .. })
     let before = s.notice.clone()
     if name != "" { bloody_hell.log_line("INFO", "gui action: $name") }
     match move msg {
@@ -538,6 +580,7 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
             let out = handle_nav(mut s, key)
             if out.activate { activate(mut s) }
             if s.want_quit { cmds.quit() }
+            if s.want_step { s.want_step = false; schedule_step(mut s, mut cmds) }
             if s.panel != was {
                 if is_text_panel(s.panel) { cmds.focus(field_id(s.panel)) }
                 else if is_text_panel(was) { cmds.focus(ui.key("root")) }
@@ -547,9 +590,13 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         Msg.BotFilter { change } => { let _ = s.bot_filter.apply_change(change) },
         Msg.ProjectFilter { change } => { let _ = s.proj_filter.apply_change(change) },
         Msg.ToggleDry => s.dry = !s.dry,
-        Msg.Preview => run_plan(mut s, false),
-        Msg.Apply => try_apply(mut s),
-        Msg.Reload => reload(mut s),
+        Msg.Preview => { if !s.job.active { run_plan(mut s, false) } },
+        Msg.Apply => start_apply_async(mut s, mut cmds),
+        Msg.ApplyStep { seq } => {
+            // Only the newest timer counts; older ones (re-armed below) are ignored.
+            if seq == s.job.seq && step_apply(mut s) { schedule_step(mut s, mut cmds) }
+        },
+        Msg.Reload => { if !s.job.active { reload(mut s) } },
         Msg.Minimize => s.notice = minimize_window(),
         Msg.Close => cmds.quit(),
         Msg.CopyError => s.notice = copy_text(error_text(s.log)),
@@ -561,6 +608,7 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         Msg.ProjGroup { i } => toggle_group(mut s, "projects", i),
         Msg.GroupAction { which } => group_action(mut s, which),
     }
+    if rearm && s.job.active { schedule_step(mut s, mut cmds) }
     refresh_compat(mut s)
     if s.notice != before && s.notice.contains("cleared") { bloody_hell.log_line("INFO", "gui ${s.notice}") }
     log_outcome(s, name, before)

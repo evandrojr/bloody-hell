@@ -47,16 +47,33 @@ pub fn installed_tools() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     out
 }
 
-/// Copies `text` with wl-copy, xclip or xsel. Returns a short notice for the window.
+/// The clipboard commands to try, in order, for the tools that are installed.
+pub fn clipboard_chain(available: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in clipboard_tools() { if available.contains(t.0) { out.push(t.1.clone()) } }
+    out
+}
+
+/// Longest a clipboard tool may take. On GNOME/Wayland `wl-copy` can wait for a focus it never
+/// gets (it was seen hanging while the window was busy), which froze the window; now it is killed
+/// after this and the next tool is tried.
+pub const CLIP_TIMEOUT_S: u64 = 2
+
+/// Copies `text` with wl-copy, xclip or xsel (first one that works). Returns a short notice.
 pub fn copy_text(text: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let cmd = pick_clipboard(installed_tools())
-    if cmd == "" { return "cannot copy: install wl-copy, xclip or xsel" }
-    let script = "printf '%s' \"$$1\" | $cmd >/dev/null 2>&1"
-    try {
-        let _ = std.sys.Process.run(std.sys.argv_command(["sh", "-c", script, "sh", text.clone()]))?
-        "copied"
-    } catch {
-        std.sys.Nonzero { .. } => "copy failed: $cmd exited with an error",
-        std.sys.IoError { .. } => "copy failed: could not run sh",
+    let chain = clipboard_chain(installed_tools())
+    if chain.len() == 0 { return "cannot copy: install wl-copy, xclip or xsel" }
+    let tried: Vec<str> = []
+    for cmd in chain {
+        let script = "printf '%s' \"$$1\" | timeout $CLIP_TIMEOUT_S $cmd >/dev/null 2>&1"
+        let c = std.sys.argv_command(["sh", "-c", script, "sh", text.clone()])
+        c.timeout_ns = (CLIP_TIMEOUT_S + 1) * 1000000000
+        let ok = try { let _ = std.sys.Process.run(c)?; true } catch {
+            std.sys.Nonzero { .. } => false,
+            std.sys.IoError { .. } => false,
+        }
+        if ok { return "copied" }
+        tried.push(cmd.clone())
     }
+    "copy failed: ${std.text.join(tried, ", ")} did not finish within ${CLIP_TIMEOUT_S}s or exited with an error"
 }

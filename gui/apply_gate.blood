@@ -14,6 +14,7 @@ pub fn can_apply(chose: bool, targets: u64) -> str {
 
 /// `can_apply` for the window state.
 pub fn apply_block(s: Gui) -> str {
+    if s.job.active { return progress_text(s.job) }
     let chose = s.agent != 0 || s.provider != "" || s.model != "" || s.effort != ""
     can_apply(chose, count_on(s.bots) + count_on(s.projects))
 }

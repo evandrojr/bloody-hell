@@ -1,0 +1,38 @@
+namespace bloody_hell_gui
+
+/// `Name · agent`, plus the model when one was set through bloody-hell.
+pub fn bot_label(b: bloody_hell.Bot) -> str {
+    if b.model == "" { "${b.name} · ${b.agent}" } else { "${b.name} · ${b.agent} · ${b.model}" }
+}
+
+pub fn project_label(p: bloody_hell.Project) -> str {
+    if p.model == "" { p.name.clone() } else { "${p.name} · ${p.model}" }
+}
+
+/// The full, never-cut text of the row under the keyboard cursor in the focused list, so a name
+/// that is shortened with an ellipsis in its column can still be read whole.
+pub fn cursor_detail(s: Gui) -> str {
+    let c = cur(s, s.panel)
+    if s.panel == PANEL_BOTS {
+        let vb = visible_bots(s)
+        if c < vb.len() {
+            let b = s.cat.bots[vb[c]]
+            return "Bot: ${b.name} | agent ${b.agent} | model ${if b.model == "" { "default" } else { b.model.clone() }} | ${b.specialty}"
+        }
+    } else if s.panel == PANEL_PROJECTS {
+        let vp = visible_projects(s)
+        if c < vp.len() {
+            let p = s.cat.projects[vp[c]]
+            return "Project: ${p.name} | ${p.id} | ${p.path} | agent ${if p.agent == "" { "-" } else { p.agent.clone() }} | model ${if p.model == "" { "default" } else { p.model.clone() }}"
+        }
+    } else if s.panel == PANEL_AGENTS {
+        if c > 0 && c <= s.cat.agents.len() { return "Agent: ${s.cat.agents[c - 1].id} (${s.cat.agents[c - 1].name})" }
+    } else if s.panel == PANEL_PROVIDERS {
+        let ps = visible_providers(s)
+        if c > 0 && c <= ps.len() { return "Provider: ${ps[c - 1].name} (${ps[c - 1].models} models)" }
+    } else if s.panel == PANEL_MODELS {
+        let ms = visible_models(s)
+        if c > 0 && c <= ms.len() { return "Model: ${ms[c - 1].id} | ${ms[c - 1].label} | agent catalog ${ms[c - 1].agent}" }
+    }
+    ""
+}

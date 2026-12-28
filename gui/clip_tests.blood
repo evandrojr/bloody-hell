@@ -24,3 +24,9 @@ test "copy_text reports a missing tool when PATH has none" {
         }
     }
 }
+
+test "clipboard_chain keeps the preference order and only installed tools" {
+    let c = clipboard_chain(["xsel", "wl-copy"])
+    assert c.len() == 2 && c[0] == "wl-copy" && c[1] == "xsel --clipboard --input"
+    assert clipboard_chain([]).len() == 0
+}

@@ -295,18 +295,25 @@ pub fn apply_plan(mut actions: Vec<Action>, mut state: State) -> u64 needs { std
 
 /// Applies `actions` unless `dry`, saves the state file, and reports the outcome.
 pub fn execute_plan(command: str, warnings: Vec<str>, mut actions: Vec<Action>, mut st: State, sp: str, dry: bool) -> PlanOut needs { std.sys.Process, std.sys.Fs } fails { AppError } {
-    let failed: u64 = 0
     if !dry {
-        failed = apply_plan(mut actions, mut st)
+        let _ = apply_plan(mut actions, mut st)
         write_state(sp, st)?
     }
+    summarize(command, warnings, actions, dry)
+}
+
+/// The `PlanOut` for actions that already ran (or were only planned when `dry`): counts come from
+/// each action's status.
+pub fn summarize(command: str, warnings: Vec<str>, actions: Vec<Action>, dry: bool) -> PlanOut {
     let skipped: u64 = 0
     let applied: u64 = 0
     let diverged: u64 = 0
+    let failed: u64 = 0
     for a in actions {
         if a.status == "skipped" { skipped += 1 }
         if a.status == "applied" || a.status == "unverified" { applied += 1 }
         if a.status == "diverged" { diverged += 1 }
+        if a.status == "failed" || a.status == "diverged" { failed += 1 }
     }
     PlanOut { ok: failed == 0, command: command.clone(), dry_run: dry, failed, skipped, applied, diverged, actions: actions.clone(), warnings: warnings.clone() }
 }

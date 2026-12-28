@@ -1,0 +1,135 @@
+namespace bloody_hell_gui
+
+/// Pause between two bots, so the window polls input and redraws between them.
+pub const STEP_GAP_MS: i64 = 100
+
+/// One `set bots` or `set projects` plan of a real Apply.
+pub struct Batch {
+    label: str,
+    actions: Vec<bloody_hell.Action>,
+}
+
+/// A real Apply in progress. Blood's scoped tasks must be joined inside the scope that forks them,
+/// and the linear `Channel`/`Shared` handles a worker thread would need cannot live in the
+/// `ui.app.run` state, so the commands run on the UI thread one per message: each `ApplyStep`
+/// runs one `orca bot set`, then the window redraws before the next one is scheduled.
+pub struct Job {
+    active: bool,
+    batches: Vec<Batch>,
+    errors: Vec<str>,
+    st: bloody_hell.State,
+    done: u64,
+    total: u64,
+    current: str,
+    seq: u64,
+}
+
+pub fn Job.idle() -> Job {
+    Job { active: false, batches: [], errors: [], st: bloody_hell.State { prefs: [] }, done: 0, total: 0, current: "", seq: 0 }
+}
+
+/// Actions that will run (skipped ones never run).
+pub fn runnable(batches: Vec<Batch>) -> u64 {
+    let n: u64 = 0
+    for b in batches { for a in b.actions { if a.status == "planned" { n += 1 } } }
+    n
+}
+
+/// `(batch, action)` of the next action to run, or `None` when all ran.
+pub fn next_pending(batches: Vec<Batch>) -> Option<(u64, u64)> {
+    for bi in 0..batches.len() {
+        for ai in 0..batches[bi].actions.len() {
+            if batches[bi].actions[ai].status == "planned" { return .Some((bi, ai)) }
+        }
+    }
+    .None
+}
+
+/// `Applying 3 of 15: Kirito` while running, `""` otherwise.
+pub fn progress_text(j: Job) -> str {
+    if !j.active { return "" }
+    let who = if j.current == "" { "" } else { ": ${j.current}" }
+    "Applying ${j.done + 1} of ${j.total}$who"
+}
+
+/// Validates and plans a real Apply and stores it in `s.job` without running anything. Plans that
+/// are refused (incompatible model, unknown name) are reported in the output and run nothing.
+pub fn start_apply(mut s: Gui) needs { std.sys.Fs, std.sys.Env } {
+    s.log.clear()
+    s.notice = ""
+    let reqs = build_requests(s)
+    if reqs.len() == 0 { s.log.push("select at least one bot or project"); return }
+    if is_fixture_source(s.source) { s.log.push("fixtures are read-only: switch on dry-run"); return }
+    let j = Job.idle()
+    j.st = try { bloody_hell.read_state(s.state_path)? } catch { bloody_hell.AppError { .. } => bloody_hell.State { prefs: [] } }
+    for r in reqs {
+        let label = if r.kind == "bot" { "set bots" } else { "set projects" }
+        let planned = try { bloody_hell.build_plan_with(s.cat, r, s.skip)? } catch { e => { j.errors.push("error: ${e.message}"); [] } }
+        if planned.len() > 0 { j.batches.push(Batch { label, actions: planned }) }
+    }
+    j.total = runnable(j.batches)
+    j.active = true
+    s.job = j
+    s.notice = progress_text(s.job)
+}
+
+/// Runs the next action of the job (one `orca` call, to completion) and returns true while more
+/// remain. When none remain it finishes the job.
+pub fn step_apply(mut s: Gui) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !s.job.active { return false }
+    let .Some(at) = next_pending(s.job.batches) else {
+        finish_apply(mut s)
+        return false
+    }
+    let one: Vec<bloody_hell.Action> = [s.job.batches[at.0].actions[at.1].clone()]
+    s.job.current = one[0].name.clone()
+    let _ = bloody_hell.apply_plan(mut one, mut s.job.st)
+    s.job.batches[at.0].actions[at.1] = one[0].clone()
+    s.job.done += 1
+    // Show the result of each bot as soon as it is known.
+    let a = one[0]
+    s.log.push("  [${a.status}] ${a.kind} ${a.name}${if a.exit != "" && a.exit != "-" { " exit ${a.exit} in ${a.ms} ms" } else { "" }}${if a.message != "" { ": ${a.message}" } else { "" }}")
+    if next_pending(s.job.batches).is_none() {
+        finish_apply(mut s)
+        return false
+    }
+    s.job.current = ""
+    s.notice = progress_text(s.job)
+    true
+}
+
+/// Saves the state, logs each batch, rewrites the output with the full report, reloads the bot
+/// list and checks each applied bot's agent there.
+pub fn finish_apply(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let j = s.job.clone()
+    s.job = Job.idle()
+    let applied: u64 = 0
+    let failed: u64 = 0
+    let skipped: u64 = 0
+    let expect: Vec<(str, str)> = []
+    s.log.clear()
+    for e in j.errors { s.log.push(e.clone()); failed += 1 }
+    if j.done > 0 {
+        let saved = try { bloody_hell.write_state(s.state_path, j.st)?; "" } catch { e => e.message.clone() }
+        if saved != "" { s.log.push("error: $saved") }
+    }
+    for b in j.batches {
+        let out = bloody_hell.summarize(b.label, s.cat.warnings, b.actions, false)
+        bloody_hell.log_actions("gui", out)
+        applied += out.applied
+        failed += out.failed
+        skipped += out.skipped
+        for act in out.actions { if act.kind == "bot" && (act.status == "applied" || act.status == "unverified") { expect.push((act.name.clone(), act.agent.clone())) } }
+        for line in bloody_hell.text_plan(out).lines() { s.log.push(line.clone()) }
+    }
+    reload(mut s)
+    for e in expect {
+        for b in s.cat.bots {
+            if b.name == e.0 && b.agent != e.1 {
+                s.log.push("DIVERGED after reload: bot `${e.0}` shows agent `${b.agent}` in `orca bot list`, expected `${e.1}`")
+                failed += 1
+            }
+        }
+    }
+    s.notice = "MODE REAL: $applied applied, $failed failed${if skipped > 0 { ", $skipped skipped" } else { "" }}${if failed > 0 { " (see the output below)" } else { "" }}"
+}

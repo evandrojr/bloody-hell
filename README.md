@@ -112,6 +112,17 @@ O lançador roda `bin/bloody-hell-gui` se ele existir, senão `blood run` dentro
   resumo `N applied, M failed`. A lista de bots é relida.
 - Botões: Copy output, Copy error, Copy log path, Minimize, Close. O caminho do log aparece no rodapé.
 
+### Janela e Apply
+
+- A janela pode ser redimensionada e maximizada; o mínimo é 1100x720. As colunas de agente e provedor e os
+  painéis de grupos e de saída crescem com a janela; bots, projetos e modelos ocupam o resto. Nomes longos
+  demais para a coluna terminam em `...`; a linha abaixo das colunas mostra o texto completo do item sob o
+  cursor do teclado. `BLOODY_HELL_WINDOW=LxA` (ex.: `1920x1080`) define o tamanho inicial.
+- Apply real roda um `orca bot set` por vez e redesenha a janela entre eles, com o progresso
+  ("Applying 3 of 15: Nome") no lugar do motivo do Apply. Enquanto roda, Apply, Preview e Reload ficam
+  desativados; a janela continua aceitando teclas e cliques entre um bot e outro. No fim, a saída mostra o
+  relatório completo por bot.
+
 ### Atalhos de teclado da GUI
 
 | Tecla | Ação |
@@ -191,6 +202,7 @@ bloody-hell launch --project web --prompt 'rode os testes' --dry-run
 | `XDG_CONFIG_HOME` | base do arquivo de grupos |
 | `XDG_STATE_HOME` | base do log |
 | `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP` | escolhem como minimizar (X11 + xdotool, ou GNOME/Wayland + ydotool) |
+| `BLOODY_HELL_WINDOW` | tamanho inicial da janela da GUI, `LxA` em pontos |
 | `YDOTOOL_SOCKET` | socket do `ydotoold`, se não estiver num local padrão |
 
 ## Arquivos
@@ -214,6 +226,12 @@ Tokens, `--pairing-code`, `orca://pair...` e pares `key=`/`secret=`/`password=` 
   do Orca faz a validação final.
 - Minimizar: a lib `ui` não tem API para isso. No GNOME/Wayland o botão liga o atalho `<Super>h` por meio
   segundo, aperta via `ydotool` e restaura o atalho original. Em outros ambientes mostra um aviso.
+- Apply não usa outra thread: as tarefas do Blood são escopadas (precisam terminar dentro do escopo que as
+  cria) e os canais e `Shared` que uma thread de fundo usaria são lineares e não podem ficar no estado do
+  `ui.app`. Por isso os bots rodam um por mensagem, com 100 ms entre eles; durante cada `orca bot set`
+  (~70 ms) a janela não responde.
+- Os comandos de copiar têm limite de 2 s por ferramenta (`wl-copy` pode travar esperando foco no
+  GNOME/Wayland); se uma falhar, a próxima é tentada.
 - Não há seleção de texto com o mouse na caixa de saída; use os botões de copiar ou Ctrl+C.
 - Os botões de grupo agem em um tipo por vez ("Switch kind"). Excluir grupo não pede confirmação.
 - Renomear um bot ou projeto no Orca faz os membros de grupo aparecerem como ausentes.

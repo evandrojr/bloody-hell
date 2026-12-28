@@ -3,6 +3,7 @@
 to a small state file ($FAKE_ORCA_STATE) so `bot list` reflects it like the real thing, and logs
 mutating calls to $FAKE_ORCA_LOG. Never touches a real Orca.
 
+FAKE_ORCA_DELAY=S  seconds each `bot set` takes (default 0.02)
 FAKE_ORCA_FAIL=1   `bot set`/`agent launch` exit 1 with an error on stderr
 FAKE_ORCA_NOOP=1   `bot set` exits 0 and prints success but changes nothing (a lying orca)
 FAKE_ORCA_LIST_STALE=1  `bot list` ignores what `bot set` saved (the set answer and the list disagree)
@@ -46,7 +47,7 @@ elif key == "agent models":
 elif key in ("bot set", "agent launch"):
     with open(os.environ.get("FAKE_ORCA_LOG", os.devnull), "a") as f:
         f.write(" ".join(a) + "\n")
-    time.sleep(0.02)
+    time.sleep(float(os.environ.get("FAKE_ORCA_DELAY", "0.02")))
     if os.environ.get("FAKE_ORCA_FAIL"):
         sys.stderr.write("boom\n")
         sys.exit(1)
