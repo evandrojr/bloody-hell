@@ -1,0 +1,71 @@
+namespace bloody_hell_gui
+
+/// A line selection in the output panel: lines `anchor` to `head` (either order), or nothing.
+/// Blood's `ui` has no selectable read-only text (only editable fields and a full editor bound
+/// to the window), so the output panel selects whole lines: drag across lines with the mouse,
+/// click one line, Shift+Up/Down to grow or shrink, Ctrl+A for all, Esc to clear.
+@derive(Copy, Eq, Show)
+pub struct Sel {
+    active: bool,
+    anchor: u64,
+    head: u64,
+}
+
+pub fn Sel.none() -> Sel {
+    Sel { active: false, anchor: 0, head: 0 }
+}
+
+fn clamp_row(i: u64, n: u64) -> u64 {
+    if n == 0 { 0 } else if i >= n { n - 1 } else { i }
+}
+
+/// `(first, last)` selected line, clamped to `n` lines; `None` when nothing is selected.
+pub fn sel_range(s: Sel, n: u64) -> Option<(u64, u64)> {
+    if !s.active || n == 0 { return .None }
+    let a = clamp_row(s.anchor, n)
+    let h = clamp_row(s.head, n)
+    .Some(if a <= h { (a, h) } else { (h, a) })
+}
+
+pub fn is_selected(s: Sel, n: u64, i: u64) -> bool {
+    if sel_range(s, n) is .Some(r) { i >= r.0 && i <= r.1 } else { false }
+}
+
+/// The selected lines joined by newlines, or `""`.
+pub fn sel_text(lines: Vec<str>, s: Sel) -> str {
+    let .Some(r) = sel_range(s, lines.len()) else { return "" }
+    let out: Vec<str> = []
+    for i in r.0..r.1 + 1 { out.push(lines[i].clone()) }
+    std.text.join(out, "\n")
+}
+
+/// The line under the pointer during a drag that started on line `start` (whose row was
+/// `row_y`..`row_y + row_h`): rows are the same height, so the offset in rows is `dy / row_h`.
+pub fn drag_row(start: u64, row_y: f32, row_h: f32, y: f32, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    if !(row_h > 0.0) { return clamp_row(start, n) }
+    let off = (y - row_y) / row_h
+    let rows: i64 = if off >= 0.0 { off.to_i64() } else { off.to_i64() - 1 }
+    let target = start.to_i64() + rows
+    if target < 0 { 0 } else { clamp_row(target.to_u64(), n) }
+}
+
+/// Shift+Up (`-1`) / Shift+Down (`+1`): moves the head; with nothing selected it starts at the
+/// last line.
+pub fn sel_extend(s: Sel, delta: i64, n: u64) -> Sel {
+    if n == 0 { return Sel.none() }
+    if !s.active { return Sel { active: true, anchor: n - 1, head: n - 1 } }
+    let h = s.head.to_i64() + delta
+    let head = if h < 0 { 0 } else { clamp_row(h.to_u64(), n) }
+    Sel { active: true, anchor: clamp_row(s.anchor, n), head }
+}
+
+pub fn sel_all(n: u64) -> Sel {
+    if n == 0 { Sel.none() } else { Sel { active: true, anchor: 0, head: n - 1 } }
+}
+
+/// What Ctrl+C / "Copy output" copies: the selection when there is one, else the whole output.
+pub fn copy_target(lines: Vec<str>, s: Sel) -> str {
+    let t = sel_text(lines, s)
+    if t != "" { t } else { output_text(lines) }
+}

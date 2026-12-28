@@ -208,6 +208,7 @@ pub fn command_line(shown: str, runs: Vec<Vec<str>>) -> str {
 /// false when nothing is queued (blocked, or no CLI found).
 pub fn start_cli(mut s: Gui, dry: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     s.log.clear()
+    s.sel = Sel.none()
     s.notice = ""
     let runs = cli_runs(s, dry || is_fixture_source(s.source))
     if runs.len() == 0 { s.log.push("select at least one bot or project"); return false }
@@ -239,6 +240,7 @@ pub fn run_cli_now(mut s: Gui) -> u64 needs { std.sys.Process, std.sys.Fs, std.s
     let calls: u64 = 0
     let expect: Vec<(str, str)> = []
     s.log.clear()
+    s.sel = Sel.none()
     s.log.push("$$ ${j.line}")
     for args in j.runs {
         let argv: Vec<str> = [s.cli.clone()]

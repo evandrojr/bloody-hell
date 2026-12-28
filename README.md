@@ -139,6 +139,55 @@ O lançador roda `bin/bloody-hell-gui` se ele existir, senão `blood run` dentro
 - Enquanto a CLI roda, Apply, Preview e Reload ficam desativados e o selo mostra "Running ...". A chamada é
   única e bloqueante: a janela desenha "Running" antes de começar, mas só volta a responder (e a mostrar o
   resultado por bot) quando a CLI termina; não há mais progresso "n de m".
+
+### Atalhos de teclado da GUI
+
+| Tecla | Ação |
+|---|---|
+| ↑ / ↓ | move o cursor `>` na lista com foco; no topo de uma lista, ↑ vai para a caixa de filtro dela |
+| ← / → | painel anterior / próximo |
+| Tab / Shift+Tab | próximo / anterior painel (circular), incluindo as caixas de texto |
+| Enter | marca/desmarca, escolhe ou aciona o item sob o cursor; numa caixa de texto, vai para a lista seguinte |
+| Ctrl+M | maximizar / restaurar |
+| F11 | tela cheia |
+| Ctrl+Shift+C | copia o último comando (Preview/Apply) |
+| Ctrl+C | copia as linhas selecionadas da saída, ou a saída toda (quando nenhuma caixa de texto tem seleção) |
+| Shift+↑ / Shift+↓ | seleciona linhas da saída |
+| Ctrl+A / Esc | seleciona toda a saída / limpa a seleção |
+
+O painel com foco tem `[*]` no título. A linha de ações também é navegável: Dry-run, Preview, Apply, Reload,
+Copy output, Copy log path, Minimize, Close e Skip incompatible.
+
+## CLI para agentes
+
+```text
+bloody-hell [--json] [--fixtures DIR] [--state ARQ] [--groups ARQ] COMANDO
+
+list bots|projects|agents|models|providers [--agent A] [--provider P] [--filter TEXTO]
+set bots     (--bot N[,N].. | --group G.. | --all) [--agent A] [--provider P] [--model M] [--effort E]
+             [--dry-run] [--skip-incompatible] [--no-validate]
+set projects (--project N[,N].. | --group G.. | --all) [mesmas opções]
+launch (--project N | --group G) [--prompt TEXTO] [--dry-run]
+group list [--kind bots|projects]
+group show|create|delete NOME --kind K        (create aceita --member N[,N])
+group rename ANTIGO NOVO --kind K
+group add|remove NOME --kind K --member N[,N]
+log-path
+help
+```
+
+Exemplos:
+
+```sh
+bloody-hell --json list providers
+bloody-hell --json list models --agent kiro --filter auto
+bloody-hell set bots --bot Ana,Bia --provider alibaba --model glm-5.1 --dry-run --json
+bloody-hell set bots --group Time --agent kiro --provider kiro            # kiro/auto
+bloody-hell set bots --all --model deepseek/deepseek-chat --skip-incompatible
+bloody-hell group create Time --kind bots --member Ana,Bia
+bloody-hell launch --project web --prompt 'rode os testes' --dry-run
+```
+
 - Nomes não diferenciam maiúsculas e casam por nome ou id. Projetos também casam por caminho do checkout.
 - `--group` é repetível e soma-se a `--bot`/`--project`. Membros que não existem mais são ignorados com aviso
   (e continuam no arquivo).
@@ -235,11 +284,15 @@ Tokens, `--pairing-code`, `orca://pair...` e pares `key=`/`secret=`/`password=` 
   segundo, aperta via `ydotool` e restaura o atalho original. Em outros ambientes mostra um aviso.
 - Apply não usa outra thread: as tarefas do Blood são escopadas (precisam terminar dentro do escopo que as
   cria) e os canais e `Shared` que uma thread de fundo usaria são lineares e não podem ficar no estado do
-  `ui.app`. Por isso os bots rodam um por mensagem, com 100 ms entre eles; durante cada `orca bot set`
-  (~70 ms) a janela não responde.
+  `ui.app`. A GUI dispara a CLI por um timer depois de desenhar "Running ..."; durante a chamada a janela não
+  responde.
 - Os comandos de copiar têm limite de 2 s por ferramenta (`wl-copy` pode travar esperando foco no
   GNOME/Wayland); se uma falhar, a próxima é tentada.
-- Não há seleção de texto com o mouse na caixa de saída; use os botões de copiar ou Ctrl+C.
+- A lib `ui` do Blood não tem texto somente leitura selecionável (só campos editáveis e um editor completo
+  preso à janela). Por isso a caixa de saída seleciona **linhas inteiras**: arraste o mouse sobre as linhas,
+  clique numa linha, Shift+↑/↓ aumenta ou diminui, Ctrl+A seleciona tudo, Esc limpa. Ctrl+C e "Copy
+  selection/output" copiam a seleção (ou a saída toda, sem seleção); "Copy command" / Ctrl+Shift+C copiam só o
+  comando. Não dá para selecionar parte de uma linha.
 - Os botões de grupo agem em um tipo por vez ("Switch kind"). Excluir grupo não pede confirmação.
 - Renomear um bot ou projeto no Orca faz os membros de grupo aparecerem como ausentes.
 

@@ -26,6 +26,11 @@ pub enum Msg {
     CopyOutput,
     CopyLogPath,
     CopyCommand,
+    SelDrag { anchor: u64, head: u64 },
+    SelClick { row: u64 },
+    SelExtend { delta: i64 },
+    SelAll,
+    SelClear,
     ApplyStep { seq: u64 },
     ToggleSkip,
     GroupName { change: ui.FieldChange },
@@ -64,6 +69,7 @@ pub struct Gui {
     effort: str,
     log: Vec<str>,
     job: Job,
+    sel: Sel,
     command: str,
     cli: str,
     panel: u64,
@@ -192,6 +198,10 @@ fn bind_nav(mut v: ui.View<Msg>) {
     // Ctrl+C copies the command output unless a text box has a selection (it then copies that).
     v.key(ui.KeyIn.Char { ch: 99 }, ui.Mods { cmd: true }, Msg.CopyOutput)
     v.key(ui.KeyIn.F { n: 11 }, ui.Mods {}, Msg.Fullscreen)
+    v.key(ui.KeyIn.Up, ui.Mods { shift: true }, Msg.SelExtend { delta: -1 })
+    v.key(ui.KeyIn.Down, ui.Mods { shift: true }, Msg.SelExtend { delta: 1 })
+    v.key(ui.KeyIn.Char { ch: 97 }, ui.Mods { cmd: true }, Msg.SelAll)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.SelClear)
     v.key(ui.KeyIn.Char { ch: 67 }, ui.Mods { cmd: true, shift: true }, Msg.CopyCommand)
     v.key(ui.KeyIn.Char { ch: 99 }, ui.Mods { cmd: true, shift: true }, Msg.CopyCommand)
     v.key(ui.KeyIn.Char { ch: 109 }, ui.Mods { cmd: true }, Msg.Maximize)
@@ -322,7 +332,7 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
             ui.kit.button(mut v, "apply", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 2, apply_label(s.dry, is_fixture_source(s.source))), ui.kit.ButtonStyle { kind: .Primary, disabled: apply_block(s) != "" }, theme, Msg.Apply)
             ui.kit.button(mut v, "reload", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 3, "Reload"), ui.kit.ButtonStyle { kind: .Ghost, disabled: s.job.active }, theme, Msg.Reload)
             ui.kit.button(mut v, "copy-cmd", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 9, "Copy command"), ui.kit.ButtonStyle { disabled: s.command == "" }, theme, Msg.CopyCommand)
-            ui.kit.button(mut v, "copy-out", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 4, "Copy output"), ui.kit.ButtonStyle {}, theme, Msg.CopyOutput)
+            ui.kit.button(mut v, "copy-out", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 4, "Copy selection/output"), ui.kit.ButtonStyle {}, theme, Msg.CopyOutput)
             ui.kit.button(mut v, "copy-log", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 5, "Copy log path"), ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.CopyLogPath)
         }
         if apply_block(s) != "" {
@@ -338,7 +348,22 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
             }
         }
         v.scroll("log", ui.Box { gap: 1.0, h: .Fixed { pt: lay.log_h } }) { mut v =>
-            for i in 0..s.log.len() { v.label(s.log[i].clone()) }
+            let n = s.log.len()
+            let sel_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(60, 90, 150, 1.0)) })
+            for i in 0..n {
+                let st = if is_selected(s.sel, n, i) { sel_st } else { ui.StyleId.none() }
+                v.row("out$i", ui.Box { style: st }) { mut v =>
+                    v.on_click(Msg.SelClick { row: i })
+                    v.on_drag { e =>
+                        match e.kind {
+                            ui.DragKind.Start => .Some(Msg.SelDrag { anchor: i, head: i }),
+                            ui.DragKind.Move => .Some(Msg.SelDrag { anchor: i, head: drag_row(i, e.rect.y, e.rect.h, e.y, n) }),
+                            _ => .None,
+                        }
+                    }
+                    v.label(s.log[i].clone())
+                }
+            }
         }
         v.label("Log file: ${s.log_path}")
     }
@@ -369,7 +394,7 @@ pub fn main() -> u8 {
             log_path: bloody_hell.log_path(),
             groups: groups, groups_path: gpath, groups_error: gerr, group_name: ui.TextField {},
             gsel_bots: "", gsel_proj: "", gkind: "bots", glog: "",
-            dry: dir != "", skip: false, compat: "", effort: "", log: [], job: Job.idle(), command: "", cli: "", panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false, want_step: false,
+            dry: dir != "", skip: false, compat: "", effort: "", log: [], job: Job.idle(), sel: Sel.none(), command: "", cli: "", panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false, want_step: false,
         }
         provide { ui.WindowHost } {
             let size = window_size(std.sys.Env.var("BLOODY_HELL_WINDOW") ?? "")
@@ -448,6 +473,12 @@ fn start_apply_async(mut s: Gui, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
 }
 
 /// Copies the last command shown (the one Preview or Apply ran) for pasting in a terminal.
+/// Copies the selected output lines, or all the output when none are selected.
+pub fn copy_selection(s: Gui) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let r = copy_text(copy_target(s.log, s.sel))
+    if r == "copied" && sel_range(s.sel, s.log.len()) is .Some(x) { "copied ${x.1 - x.0 + 1} selected lines" } else { r }
+}
+
 pub fn copy_command(s: Gui) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     if s.command == "" { return "no command yet: press Preview or Apply first" }
     copy_text(s.command)
@@ -479,7 +510,7 @@ pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
         else if c == 1 { s.want_step = start_preview(mut s) }
         else if c == 2 { s.want_step = start_or_block(mut s) }
         else if c == 3 { reload(mut s) }
-        else if c == 4 { s.notice = copy_text(output_text(s.log)) }
+        else if c == 4 { s.notice = copy_selection(s) }
         else if c == 5 { s.notice = copy_text(s.log_path) }
         else if c == 6 { s.notice = minimize_window() }
         else if c == 7 { s.want_quit = true }
@@ -516,6 +547,11 @@ fn msg_name(msg: Msg) -> str {
         Msg.CopyOutput => "copy output",
         Msg.CopyLogPath => "copy log path",
         Msg.CopyCommand => "copy command",
+        Msg.SelDrag { .. } => "",
+        Msg.SelClick { .. } => "",
+        Msg.SelExtend { .. } => "",
+        Msg.SelAll => "",
+        Msg.SelClear => "",
         Msg.ToggleSkip => "toggle skip incompatible",
         Msg.ApplyStep { .. } => "",
         Msg.GroupName { .. } => "",
@@ -581,9 +617,14 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         Msg.Fullscreen => cmds.fullscreen(),
         Msg.Close => cmds.quit(),
         Msg.CopyError => s.notice = copy_text(error_text(s.log)),
-        Msg.CopyOutput => s.notice = copy_text(output_text(s.log)),
+        Msg.CopyOutput => s.notice = copy_selection(s),
         Msg.CopyLogPath => s.notice = copy_text(s.log_path),
         Msg.CopyCommand => s.notice = copy_command(s),
+        Msg.SelDrag { anchor, head } => s.sel = Sel { active: true, anchor, head },
+        Msg.SelClick { row } => s.sel = Sel { active: true, anchor: row, head: row },
+        Msg.SelExtend { delta } => s.sel = sel_extend(s.sel, delta, s.log.len()),
+        Msg.SelAll => s.sel = sel_all(s.log.len()),
+        Msg.SelClear => s.sel = Sel.none(),
         Msg.ToggleSkip => s.skip = !s.skip,
         Msg.GroupName { change } => { let _ = s.group_name.apply_change(change) },
         Msg.BotGroup { i } => toggle_group(mut s, "bots", i),

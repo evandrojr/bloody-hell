@@ -9,7 +9,7 @@ fn fixture_gui() -> Gui needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails
         log_path: "/tmp/bh-test.log",
         groups: bloody_hell.Groups.empty(), groups_path: "/tmp/bh-gui-groups-test/groups.json", groups_error: "",
         group_name: ui.TextField {}, gsel_bots: "", gsel_proj: "", gkind: "bots", glog: "",
-        dry: true, skip: false, compat: "", effort: "", log: [], job: Job.idle(), command: "", cli: "", panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false, want_step: false,
+        dry: true, skip: false, compat: "", effort: "", log: [], job: Job.idle(), sel: Sel.none(), command: "", cli: "", panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false, want_step: false,
     }
 }
 

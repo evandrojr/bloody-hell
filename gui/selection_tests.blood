@@ -1,0 +1,57 @@
+namespace bloody_hell_gui
+
+test "range, membership and text of a line selection" {
+    let lines: Vec<str> = ["$ bh set bots --all --json", "APPLY (REAL) set bots", "  [applied] bot Alfa", "  => 1 applied, 0 failed"]
+    assert sel_range(Sel.none(), 4).is_none()
+    let s = Sel { active: true, anchor: 2, head: 1 }
+    assert sel_range(s, 4) == .Some((1, 2))
+    assert is_selected(s, 4, 1) && is_selected(s, 4, 2) && !is_selected(s, 4, 0) && !is_selected(s, 4, 3)
+    assert sel_text(lines, s) == "APPLY (REAL) set bots\n  [applied] bot Alfa"
+    assert sel_text(lines, Sel { active: true, anchor: 9, head: 9 }) == "  => 1 applied, 0 failed"
+    assert sel_text([], s) == ""
+}
+
+test "drag maps the pointer to a line, both ways, clamped" {
+    assert drag_row(2, 100.0, 20.0, 105.0, 10) == 2
+    assert drag_row(2, 100.0, 20.0, 145.0, 10) == 4
+    assert drag_row(2, 100.0, 20.0, 99.0, 10) == 1
+    assert drag_row(2, 100.0, 20.0, 41.0, 10) == 0
+    assert drag_row(2, 100.0, 20.0, 1000.0, 10) == 9
+    assert drag_row(2, 100.0, 0.0, 1000.0, 10) == 2
+    assert drag_row(0, 0.0, 20.0, 50.0, 0) == 0
+}
+
+test "Shift+arrows grow and shrink, Ctrl+A selects all" {
+    let s = sel_extend(Sel.none(), -1, 5)
+    assert s == Sel { active: true, anchor: 4, head: 4 }
+    let s2 = sel_extend(sel_extend(s, -1, 5), -1, 5)
+    assert sel_range(s2, 5) == .Some((2, 4))
+    assert sel_range(sel_extend(s2, 1, 5), 5) == .Some((3, 4))
+    assert sel_extend(Sel { active: true, anchor: 0, head: 0 }, -3, 5).head == 0
+    assert sel_extend(Sel { active: true, anchor: 0, head: 3 }, 10, 5).head == 4
+    assert sel_all(3) == Sel { active: true, anchor: 0, head: 2 }
+    assert !sel_all(0).active
+}
+
+test "copy takes the selection, or the whole output without one" {
+    let lines: Vec<str> = ["a", "b", "c"]
+    assert copy_target(lines, Sel { active: true, anchor: 1, head: 2 }) == "b\nc"
+    assert copy_target(lines, Sel.none()) == "a\nb\nc"
+    assert copy_target([], Sel.none()) == "(no output)"
+}
+
+test "a new Preview clears the selection and copy uses the selected lines" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.log = ["one", "two", "three"]
+        g.sel = Sel { active: true, anchor: 0, head: 1 }
+        assert copy_target(g.log, g.sel) == "one\ntwo"
+        g.bots[0] = true
+        g.model = "alibaba/glm-5.1"
+        run_plan(mut g, false)
+        assert !g.sel.active && g.log.len() > 2
+        provide { std.sys.Env.Empty } {
+            assert copy_selection(g) == "cannot copy: install wl-copy, xclip or xsel"
+        }
+    }
+}
