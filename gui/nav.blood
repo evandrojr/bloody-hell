@@ -1,20 +1,31 @@
 namespace bloody_hell_gui
 
-/// Panels in focus order: three filter boxes, the five lists, and the action buttons.
+/// Panels in focus order: filter boxes, lists, the group panel and the action buttons.
 pub const PANEL_FILTER: u64 = 0
 pub const PANEL_BOT_FILTER: u64 = 1
 pub const PANEL_BOTS: u64 = 2
 pub const PANEL_PROJECT_FILTER: u64 = 3
 pub const PANEL_PROJECTS: u64 = 4
-pub const PANEL_AGENTS: u64 = 5
-pub const PANEL_PROVIDERS: u64 = 6
-pub const PANEL_MODELS: u64 = 7
-pub const PANEL_ACTIONS: u64 = 8
-pub const PANELS: u64 = 9
+pub const PANEL_GROUP_NAME: u64 = 5
+pub const PANEL_BOT_GROUPS: u64 = 6
+pub const PANEL_PROJ_GROUPS: u64 = 7
+pub const PANEL_GROUP_ACTIONS: u64 = 8
+pub const PANEL_AGENTS: u64 = 9
+pub const PANEL_PROVIDERS: u64 = 10
+pub const PANEL_MODELS: u64 = 11
+pub const PANEL_ACTIONS: u64 = 12
+pub const PANELS: u64 = 13
 
 /// True for the panels that are text boxes (they take typing and have no cursor rows).
 pub fn is_text_panel(p: u64) -> bool {
-    p == PANEL_FILTER || p == PANEL_BOT_FILTER || p == PANEL_PROJECT_FILTER
+    p == PANEL_FILTER || p == PANEL_BOT_FILTER || p == PANEL_PROJECT_FILTER || p == PANEL_GROUP_NAME
+}
+
+/// One cursor per panel, all at the first row.
+pub fn new_cursors() -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..PANELS { out.push(0) }
+    out
 }
 
 /// A navigation key, independent of the ui toolkit.

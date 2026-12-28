@@ -10,6 +10,10 @@ commands:
   set bots     (--bot NAME[,NAME].. | --all) [--agent A] [--provider P] [--model M] [--effort E] [--dry-run]
   set projects (--project NAME[,NAME].. | --all) [--agent A] [--provider P] [--model M] [--effort E] [--dry-run]
   launch --project NAME [--prompt TEXT] [--dry-run]   start the saved agent/model in the project's checkout
+  group list [--kind bots|projects]                    named groups of bots or projects
+  group show|create|delete NAME --kind K              create/add take --member NAME[,NAME] (bot name/id, project id/path)
+  group rename OLD NEW --kind K | group add|remove NAME --kind K --member ...
+  set/launch also take --group NAME (repeatable): members are added to the selection
   log-path                                            print the log file path
   help
 
@@ -18,6 +22,7 @@ options:
   --dry-run         show the plan and orca commands; change nothing
   --fixtures DIR    read recorded orca output from DIR instead of calling orca (implies read-only)
   --state FILE      local state (default $$BLOODY_HELL_STATE or ~/.config/bloody-hell/state.json)
+  --groups FILE     groups file (default $$BLOODY_HELL_GROUPS or ~/.config/bloody-hell/groups.json)
   --no-validate     skip the model catalog check
   --model default / --effort default   reset to the agent's default
 
@@ -75,29 +80,130 @@ fn list_cmd(a: Args, cat: Catalog) -> str fails { AppError } {
     }
 }
 
-fn finish_plan(a: Args, command: str, cat: Catalog, mut actions: Vec<Action>, mut st: State, sp: str) -> PlanOut needs { std.sys.Process, std.sys.Fs } fails { AppError } {
+fn finish_plan(a: Args, command: str, warnings: Vec<str>, mut actions: Vec<Action>, mut st: State, sp: str) -> PlanOut needs { std.sys.Process, std.sys.Fs } fails { AppError } {
     let dry = flag(a, "dry-run")
     if opt(a, "fixtures") != "" && !dry { fail AppError.usage("--fixtures is read-only: add --dry-run") }
-    execute_plan(command, cat.warnings, mut actions, mut st, sp, dry)?
+    execute_plan(command, warnings, mut actions, mut st, sp, dry)?
 }
 
-fn set_cmd(a: Args, cat: Catalog, mut st: State, sp: str) -> PlanOut needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AppError } {
+/// Names (bots) or ids (projects) of the members of every `--group` that still exist; members
+/// that do not are ignored with a warning pushed to `ws`.
+fn group_members(a: Args, cat: Catalog, gs: Groups, what: str, mut ws: Vec<str>) -> Vec<str> fails { AppError } {
+    let out: Vec<str> = []
+    for gname in opt_list(a, "group") {
+        let at = find_group(gs, what, gname)
+        if at == std.u64.MAX { fail AppError.not_found("no_such_group", "no $what group named `$gname`") }
+        let g = gs.groups[at].clone()
+        let r = resolve_members(cat, what, g.members)
+        for w in missing_warnings(g, r) { ws.push(w.clone()) }
+        for i in r.indices { out.push(if what == "bots" { cat.bots[i].name.clone() } else { cat.projects[i].id.clone() }) }
+    }
+    out
+}
+
+fn groups_file(a: Args) -> str needs { std.sys.Env } {
+    let p = opt(a, "groups")
+    if p == "" { groups_path() } else { p }
+}
+
+fn group_view(g: Group, cat: Catalog, with_catalog: bool) -> GroupView {
+    let resolved: Vec<str> = []
+    let missing: Vec<str> = []
+    if with_catalog {
+        let r = resolve_members(cat, g.kind, g.members)
+        for i in r.indices { resolved.push(if g.kind == "bots" { cat.bots[i].name.clone() } else { cat.projects[i].name.clone() }) }
+        missing = r.missing.clone()
+    }
+    GroupView { name: g.name.clone(), kind: g.kind.clone(), members: g.members.clone(), resolved, missing }
+}
+
+/// `group list|show|create|delete|rename|add|remove`. Only `show`, `create` and `add` need the
+/// catalog; the file is written atomically unless `--dry-run`.
+fn group_cmd(a: Args) -> GroupsOut needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { AppError } {
+    let sub = if a.words.len() > 1 { a.words[1].clone() } else { fail AppError.usage("group what? list|show|create|delete|rename|add|remove") }
+    let kind = opt(a, "kind")
+    let name = if a.words.len() > 2 { a.words[2].clone() } else { "" }
+    let members = opt_list(a, "member")
+    let gp = groups_file(a)
+    let dry = flag(a, "dry-run")
+    let gs = read_groups(gp)?
+    let command = "group $sub"
+    let ws: Vec<str> = []
+    if sub == "list" {
+        if kind != "" && !valid_kind(kind) { fail AppError.usage("--kind must be bots or projects") }
+        let views: Vec<GroupView> = []
+        for g in gs.groups { if kind == "" || g.kind == kind { views.push(group_view(g, Catalog.empty(), false)) } }
+        return GroupsOut { ok: true, command, dry_run: dry, path: gp, groups: views, warnings: ws }
+    }
+    if sub != "show" && sub != "create" && sub != "delete" && sub != "rename" && sub != "add" && sub != "remove" {
+        fail AppError.usage("unknown group command `$sub`")
+    }
+    if !valid_kind(kind) { fail AppError.usage("group $sub needs --kind bots|projects") }
+    if name == "" { fail AppError.usage("group $sub needs a group name") }
+    let needs_catalog = sub == "show" || ((sub == "create" || sub == "add") && members.len() > 0)
+    let cat = Catalog.empty()
+    if needs_catalog {
+        let st = read_state(state_path(a))?
+        cat = load_catalog(source_of(a), st)?
+        for w in cat.warnings { ws.push(w.clone()) }
+    }
+    if sub == "show" {
+        let at = find_group(gs, kind, name)
+        if at == std.u64.MAX { fail AppError.not_found("no_such_group", "no $kind group named `$name`") }
+        let v = group_view(gs.groups[at], cat, true)
+        for m in v.missing { ws.push("group `${v.name}`: $kind member `$m` not found (ignored)") }
+        return GroupsOut { ok: true, command, dry_run: dry, path: gp, groups: [v], warnings: ws }
+    }
+    let canon: Vec<str> = []
+    if needs_catalog { for m in members { canon.push(canonical_member(cat, kind, m)?) } }
+    let detail = ""
+    if sub == "create" {
+        create_group(mut gs, kind, name, canon)?
+        detail = "members=${std.text.join(canon, ",")}"
+    } else if sub == "delete" {
+        delete_group(mut gs, kind, name)?
+    } else if sub == "rename" {
+        let to = if a.words.len() > 3 { a.words[3].clone() } else { fail AppError.usage("group rename NAME NEW_NAME --kind K") }
+        rename_group(mut gs, kind, name, to)?
+        detail = "to=$to"
+    } else if sub == "add" {
+        if members.len() == 0 { fail AppError.usage("group add needs --member NAME[,NAME]") }
+        detail = "added=${add_members(mut gs, kind, name, canon)?}"
+    } else {
+        if members.len() == 0 { fail AppError.usage("group remove needs --member NAME[,NAME]") }
+        detail = "removed=${remove_members(mut gs, kind, name, members)?}"
+    }
+    if !dry { write_groups(gp, gs)? }
+    let shown = if sub == "rename" { a.words[3].trim() } else { name.trim() }
+    let at2 = find_group(gs, kind, shown)
+    let views: Vec<GroupView> = []
+    if at2 != std.u64.MAX { views.push(group_view(gs.groups[at2], cat, needs_catalog)) }
+    log_line("INFO", "cli group $sub $kind ${name.trim()} $detail${if dry { " (dry-run)" } else { "" }}")
+    GroupsOut { ok: true, command, dry_run: dry, path: gp, groups: views, warnings: ws }
+}
+
+fn set_cmd(a: Args, cat: Catalog, groups: Groups, mut st: State, sp: str) -> PlanOut needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AppError } {
     let what = if a.words.len() > 1 { a.words[1].clone() } else { fail AppError.usage("set what? bots|projects") }
     if what != "bots" && what != "projects" { fail AppError.usage("unknown set target `$what`") }
     let kind = if what == "bots" { "bot" } else { "project" }
     let names = opt_list(a, kind)
+    let ws = cat.warnings.clone()
+    for n in group_members(a, cat, groups, what, mut ws)? { names.push(n.clone()) }
     let req = Request {
         kind: kind.clone(), names, all: flag(a, "all"),
         agent: opt(a, "agent"), provider: opt(a, "provider"), model: opt(a, "model"),
         effort: opt(a, "effort"), validate: !flag(a, "no-validate"),
     }
     let actions = build_plan(cat, req)?
-    finish_plan(a, "set $what", cat, mut actions, mut st, sp)?
+    finish_plan(a, "set $what", ws, mut actions, mut st, sp)?
 }
 
-fn launch_cmd(a: Args, cat: Catalog) -> PlanOut needs { std.sys.Process, std.sys.Env } fails { AppError } {
-    let picked = select_projects(cat.projects, opt_list(a, "project"), false)?
-    if picked.len() != 1 { fail AppError.usage("launch needs exactly one --project") }
+fn launch_cmd(a: Args, cat: Catalog, groups: Groups) -> PlanOut needs { std.sys.Process, std.sys.Env } fails { AppError } {
+    let ws = cat.warnings.clone()
+    let names = opt_list(a, "project")
+    for n in group_members(a, cat, groups, "projects", mut ws)? { names.push(n.clone()) }
+    let picked = select_projects(cat.projects, names, false)?
+    if picked.len() != 1 { fail AppError.usage("launch needs exactly one project (--project, or a --group with one member)") }
     let p = cat.projects[picked[0]]
     let argv = launch_command(p, opt(a, "prompt"))?
     let act = Action {
@@ -111,7 +217,7 @@ fn launch_cmd(a: Args, cat: Catalog) -> PlanOut needs { std.sys.Process, std.sys
         let r = try { run_argv(argv)?; "" } catch { e => e.message.clone() }
         if r == "" { act.status = "applied" } else { act.status = "failed"; act.message = r; failed = 1 }
     }
-    PlanOut { ok: failed == 0, command: "launch", dry_run: dry, failed, actions: [act], warnings: cat.warnings.clone() }
+    PlanOut { ok: failed == 0, command: "launch", dry_run: dry, failed, actions: [act], warnings: ws }
 }
 
 fn dispatch(a: Args) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { AppError } {
@@ -125,6 +231,11 @@ fn dispatch(a: Args) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
         emit(if flag(a, "json") { "{\"ok\":true,\"command\":\"log-path\",\"path\":${std.json.encode(p)}}\n" } else { "$p\n" })?
         return EXIT_OK
     }
+    if cmd == "group" {
+        let o = group_cmd(a)?
+        emit(if flag(a, "json") { "${std.json.encode(o)}\n" } else { text_groups(o) })?
+        return EXIT_OK
+    }
     if cmd != "list" && cmd != "set" && cmd != "launch" { fail AppError.usage("unknown command `$cmd`") }
     let sp = state_path(a)
     let st = read_state(sp)?
@@ -133,7 +244,8 @@ fn dispatch(a: Args) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
         emit(list_cmd(a, cat)?)?
         return EXIT_OK
     }
-    let out = if cmd == "set" { set_cmd(a, cat, mut st, sp)? } else { launch_cmd(a, cat)? }
+    let groups = if a.opts.contains("group") { read_groups(groups_file(a))? } else { Groups.empty() }
+    let out = if cmd == "set" { set_cmd(a, cat, groups, mut st, sp)? } else { launch_cmd(a, cat, groups)? }
     for act in out.actions {
         let lvl = if act.status == "failed" { "ERROR" } else { "INFO" }
         let dry_tag = if out.dry_run { " (dry-run)" } else { "" }

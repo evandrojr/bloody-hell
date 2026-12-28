@@ -82,6 +82,32 @@ Bots and projects each have their own filter box (substring, case-insensitive) n
 Tab/arrow order. "Copy output" (or Ctrl+C when no text box has a selection) copies the whole output box, "Copy error" only
 when it holds an error, "Copy log path" copies the log file path, which is also shown at the bottom.
 
+## Groups
+
+Named groups of bots and of projects, stored in `$BLOODY_HELL_GROUPS`, else `$XDG_CONFIG_HOME/bloody-hell/groups.json`, else
+`~/.config/bloody-hell/groups.json` (written atomically; `--groups FILE` overrides). Names are unique per kind (case-insensitive),
+non-empty, at most 64 bytes. Bot members are stored by name (id also matches), project members by id (id, checkout path or name
+are accepted when adding). A member that no longer exists is ignored with a warning when a group is used and stays in the file.
+A corrupt file is never overwritten: commands fail with `groups_corrupt` (exit 1) until you fix it.
+
+```sh
+bloody-hell group list [--kind bots|projects] [--json]
+bloody-hell group create Team --kind bots --member Kirito,Eva [--dry-run]
+bloody-hell group show Team --kind bots           # also lists members that no longer exist
+bloody-hell group add|remove Team --kind bots --member Gama
+bloody-hell group rename Team Crew --kind bots
+bloody-hell group delete Crew --kind bots
+bloody-hell set bots --group Team --group Other --bot Eva --provider kiro      # groups + explicit names
+bloody-hell set projects --group Web --agent opencode --model alibaba/glm-5.1
+bloody-hell launch --group Web --prompt 'run tests'                            # the group must have one project
+```
+
+Unknown group: exit 3 (`no_such_group`); duplicate or empty name: exit 2. In the GUI the group panel sits under the lists:
+the name box (creates/renames, and filters the group lists while you type), the bot and project group lists (Enter or click
+adds the members to the selection, or removes them when all were ticked), and the buttons Create from selection, Rename, Delete,
+Add/Remove selection, and Switch kind (which kind the buttons act on; moving the cursor inside a group list also picks that
+list's kind). All of it is reachable with arrows, Tab and Enter.
+
 ## Log
 
 Both programs append to `$BLOODY_HELL_LOG`, else `$XDG_STATE_HOME/bloody-hell/gui.log`, else `~/.local/state/bloody-hell/gui.log`

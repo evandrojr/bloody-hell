@@ -1,0 +1,119 @@
+namespace bloody_hell_gui
+
+/// Group lists shown in the window: the groups of `kind` whose name contains the text typed in the
+/// group name box.
+pub fn visible_groups(s: Gui, kind: str) -> Vec<bloody_hell.Group> {
+    bloody_hell.groups_of_kind(s.groups, kind, s.group_name.value)
+}
+
+/// The kind the group buttons act on, as `bots` or `projects`.
+fn kind_of_panel(panel: u64) -> str {
+    if panel == PANEL_PROJ_GROUPS { "projects" } else { "bots" }
+}
+
+fn selection_of(s: Gui, kind: str) -> Vec<bool> {
+    if kind == "bots" { s.bots.clone() } else { s.projects.clone() }
+}
+
+/// Names (bots) or ids (projects) of what is ticked now.
+pub fn selected_members(s: Gui, kind: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if kind == "bots" {
+        for i in 0..s.cat.bots.len() { if s.bots[i] { out.push(s.cat.bots[i].name.clone()) } }
+    } else {
+        for i in 0..s.cat.projects.len() { if s.projects[i] { out.push(s.cat.projects[i].id.clone()) } }
+    }
+    out
+}
+
+fn current_group(s: Gui, kind: str) -> str {
+    if kind == "bots" { s.gsel_bots.clone() } else { s.gsel_proj.clone() }
+}
+
+fn set_current_group(mut s: Gui, kind: str, name: str) {
+    if kind == "bots" { s.gsel_bots = name.clone() } else { s.gsel_proj = name.clone() }
+}
+
+/// True when the group has members that exist and all of them are ticked.
+pub fn group_fully_selected(s: Gui, g: bloody_hell.Group) -> bool {
+    let r = bloody_hell.resolve_members(s.cat, g.kind, g.members)
+    if r.indices.len() == 0 { return false }
+    let sel = selection_of(s, g.kind)
+    for i in r.indices { if !sel[i] { return false } }
+    true
+}
+
+/// Keeps the current group of the focused group list in step with its cursor.
+pub fn sync_group_cursor(mut s: Gui) {
+    if s.panel != PANEL_BOT_GROUPS && s.panel != PANEL_PROJ_GROUPS { return }
+    let kind = kind_of_panel(s.panel)
+    let gs = visible_groups(s, kind)
+    s.gkind = kind.clone()
+    if gs.len() > 0 { set_current_group(mut s, kind, gs[cur(s, s.panel)].name) }
+}
+
+/// Enter or a click on group row `row`: adds the members to the selection, or takes them out
+/// when they were all ticked already. Members that no longer exist are ignored with a warning.
+pub fn toggle_group(mut s: Gui, kind: str, row: u64) {
+    let gs = visible_groups(s, kind)
+    if row >= gs.len() { return }
+    let g = gs[row].clone()
+    s.gkind = kind.clone()
+    set_current_group(mut s, kind, g.name)
+    let r = bloody_hell.resolve_members(s.cat, kind, g.members)
+    let on = !group_fully_selected(s, g)
+    if kind == "bots" { set_many(mut s.bots, r.indices, on) } else { set_many(mut s.projects, r.indices, on) }
+    s.log.clear()
+    for w in bloody_hell.missing_warnings(g, r) { s.log.push(w.clone()) }
+    s.glog = "group ${if on { "select" } else { "deselect" }} $kind `${g.name}` (${r.indices.len()} members, ${r.missing.len()} missing)"
+    s.notice = "${if on { "selected" } else { "deselected" }} group `${g.name}`: ${r.indices.len()} ${kind}"
+}
+
+/// The group buttons: 0 create from the selection (named by the name box), 1 rename to the name
+/// box, 2 delete, 3 add the selection to the group, 4 remove the selection from it, 5 switch the
+/// kind (bots or projects) the buttons act on.
+pub fn group_action(mut s: Gui, which: u64) needs { std.sys.Fs } {
+    if which == 5 {
+        s.gkind = if s.gkind == "bots" { "projects" } else { "bots" }
+        s.notice = "group buttons now act on ${s.gkind}"
+        return
+    }
+    let kind = s.gkind.clone()
+    if s.groups_error != "" { s.notice = "groups file unreadable, nothing changed: ${s.groups_error}"; return }
+    let gs = s.groups.clone()
+    let name = s.group_name.value.clone()
+    let cur_name = current_group(s, kind)
+    let sel = selected_members(s, kind)
+    let result = try {
+        if which == 0 {
+            bloody_hell.create_group(mut gs, kind, name, sel)?
+            set_current_group(mut s, kind, name.trim())
+            "created $kind group `${name.trim()}` with ${sel.len()} members"
+        } else {
+            if cur_name == "" { fail bloody_hell.AppError.usage("pick a $kind group first (Enter or click on it)") }
+            if which == 1 {
+                bloody_hell.rename_group(mut gs, kind, cur_name, name)?
+                set_current_group(mut s, kind, name.trim())
+                "renamed `$cur_name` to `${name.trim()}`"
+            } else if which == 2 {
+                bloody_hell.delete_group(mut gs, kind, cur_name)?
+                set_current_group(mut s, kind, "")
+                "deleted $kind group `$cur_name`"
+            } else if which == 3 {
+                let n = bloody_hell.add_members(mut gs, kind, cur_name, sel)?
+                "added $n to `$cur_name`"
+            } else {
+                let n = bloody_hell.remove_members(mut gs, kind, cur_name, sel)?
+                "removed $n from `$cur_name`"
+            }
+        }
+    } catch {
+        e => { s.notice = e.message.clone(); s.glog = "group failed: ${e.message}"; return }
+    }
+    let saved = try { bloody_hell.write_groups(s.groups_path, gs)?; "" } catch { e => e.message.clone() }
+    if saved != "" { s.notice = saved.clone(); s.glog = "group failed: $saved"; return }
+    s.groups = gs
+    if which == 0 || which == 1 { s.group_name.set("") }
+    s.notice = result.clone()
+    s.glog = "group $kind: $result"
+}

@@ -93,3 +93,36 @@ pub fn text_plan(p: PlanOut) -> str {
     }
     out
 }
+
+/// One group as the CLI shows it. `resolved` and `missing` are filled when the catalog was loaded.
+@derive(std.Json)
+pub struct GroupView {
+    name: str,
+    kind: str,
+    members: Vec<str>,
+    resolved: Vec<str>,
+    missing: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct GroupsOut {
+    ok: bool,
+    command: str,
+    dry_run: bool,
+    path: str,
+    groups: Vec<GroupView>,
+    warnings: Vec<str>,
+}
+
+pub fn text_groups(o: GroupsOut) -> str {
+    let out = ""
+    let verb = if o.dry_run { "DRY-RUN " } else { "" }
+    out.push("$verb${o.command} (${o.path})\n")
+    if o.groups.len() == 0 { out.push("  (no groups)\n") }
+    for g in o.groups {
+        out.push("  ${g.kind} ${g.name}: ${std.text.join(g.members, ", ")}\n")
+        if g.missing.len() > 0 { out.push("      missing: ${std.text.join(g.missing, ", ")}\n") }
+    }
+    for w in o.warnings { out.push("  warning: $w\n") }
+    out
+}

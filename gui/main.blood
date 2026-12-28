@@ -23,6 +23,10 @@ pub enum Msg {
     ProjectFilter { change: ui.FieldChange },
     CopyOutput,
     CopyLogPath,
+    GroupName { change: ui.FieldChange },
+    BotGroup { i: u64 },
+    ProjGroup { i: u64 },
+    GroupAction { which: u64 },
 }
 
 /// Window state. `agent` is 0 for "leave as is", else index + 1 into the agent list. `provider`
@@ -41,6 +45,14 @@ pub struct Gui {
     bot_filter: ui.TextField,
     proj_filter: ui.TextField,
     log_path: str,
+    groups: bloody_hell.Groups,
+    groups_path: str,
+    groups_error: str,
+    group_name: ui.TextField,
+    gsel_bots: str,
+    gsel_proj: str,
+    gkind: str,
+    glog: str,
     dry: bool,
     effort: str,
     log: Vec<str>,
@@ -153,16 +165,22 @@ fn check(on: bool) -> ui.kit.CheckState {
 
 /// Row count of each panel, in panel order (lists count their "keep current" row).
 fn panel_lens(s: Gui) -> Vec<u64> {
-    [1, 1, visible_bots(s).len(), 1, visible_projects(s).len(), s.cat.agents.len() + 1,
-     visible_providers(s).len() + 1, visible_models(s).len() + 1, ACTION_ROWS]
+    [1, 1, visible_bots(s).len(), 1, visible_projects(s).len(), 1,
+     visible_groups(s, "bots").len(), visible_groups(s, "projects").len(), GROUP_ACTION_ROWS,
+     s.cat.agents.len() + 1, visible_providers(s).len() + 1, visible_models(s).len() + 1, ACTION_ROWS]
 }
 
 /// Rows of the action panel: Dry-run, Preview, Apply, Reload, Copy output, Copy log path, Minimize, Close.
+pub const GROUP_ACTION_ROWS: u64 = 6
 pub const ACTION_ROWS: u64 = 8
 
-/// The `ui` key of the text box of a text panel.
-fn field_key(p: u64) -> str {
-    if p == PANEL_BOT_FILTER { "bot-filter" } else if p == PANEL_PROJECT_FILTER { "proj-filter" } else { "filter" }
+/// The `ui` id of the text box of a text panel: its key under the containers that hold it in `draw`.
+fn field_id(p: u64) -> ui.Id {
+    let root = ui.key("root")
+    if p == PANEL_GROUP_NAME { root.child("groups").child("g-actions").child("group-name") }
+    else if p == PANEL_BOT_FILTER { root.child("cols").child("bots").child("bot-filter") }
+    else if p == PANEL_PROJECT_FILTER { root.child("cols").child("projects").child("proj-filter") }
+    else { root.child("filter") }
 }
 
 fn cur(s: Gui, panel: u64) -> u64 {
@@ -179,6 +197,14 @@ fn bind_nav(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Nav { key: NavKey.Enter })
     // Ctrl+C copies the command output unless a text box has a selection (it then copies that).
     v.key(ui.KeyIn.Char { ch: 99 }, ui.Mods { cmd: true }, Msg.CopyOutput)
+}
+
+fn group_row(mut v: ui.View<Msg>, s: Gui, g: bloody_hell.Group, k: u64, panel: u64, bots: bool, theme: ui.tokens.Theme) {
+    let r = bloody_hell.resolve_members(s.cat, g.kind, g.members)
+    let miss = if r.missing.len() > 0 { ", ${r.missing.len()} missing" } else { "" }
+    let label = mark_row(s.panel, panel, cur(s, panel), k, "${g.name} (${g.members.len()} members$miss)")
+    let msg = if bots { Msg.BotGroup { i: k } } else { Msg.ProjGroup { i: k } }
+    ui.kit.checkbox(mut v, "grp-${g.kind}-$k", label, check(group_fully_selected(s, g)), msg, theme)
 }
 
 fn draw(s: Gui, mut v: ui.View<Msg>) {
@@ -257,6 +283,32 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
                 }
             }
         }
+        v.row("groups", ui.Box { gap: 12.0, h: .Fixed { pt: 190.0 } }) { mut v =>
+            v.col("g-actions", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+                ui.kit.section_heading(mut v, "g-h", mark_heading(fp, PANEL_GROUP_ACTIONS, "Groups: buttons act on ${s.gkind} group `${current_group(s, s.gkind)}`"), theme)
+                ui.kit.field(mut v, "group-name", mark_heading(fp, PANEL_GROUP_NAME, "Group name (for Create/Rename; also filters the group lists)"), s.group_name, theme, { move c => Msg.GroupName { change: c } })
+                v.scroll("g-btns", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
+                    let labels: Vec<str> = ["Create from selection", "Rename to name box", "Delete group", "Add selection to group", "Remove selection from group", "Switch kind (bots/projects)"]
+                    for k in 0..labels.len() {
+                        ui.kit.button(mut v, "gbtn$k", mark_row(fp, PANEL_GROUP_ACTIONS, cur(s, PANEL_GROUP_ACTIONS), k, labels[k].clone()), ui.kit.ButtonStyle { size: .Sm }, theme, Msg.GroupAction { which: k })
+                    }
+                }
+            }
+            v.col("g-bots", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+                ui.kit.section_heading(mut v, "gb-h", mark_heading(fp, PANEL_BOT_GROUPS, "Bot groups (Enter: add or remove members from the selection)"), theme)
+                v.scroll("gb-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
+                    let gl = visible_groups(s, "bots")
+                    for k in 0..gl.len() { group_row(mut v, s, gl[k], k, PANEL_BOT_GROUPS, true, theme) }
+                }
+            }
+            v.col("g-projs", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+                ui.kit.section_heading(mut v, "gp-h", mark_heading(fp, PANEL_PROJ_GROUPS, "Project groups"), theme)
+                v.scroll("gp-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
+                    let gl = visible_groups(s, "projects")
+                    for k in 0..gl.len() { group_row(mut v, s, gl[k], k, PANEL_PROJ_GROUPS, false, theme) }
+                }
+            }
+        }
         v.row("actions", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             ui.kit.switch(mut v, "dry", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 0, "Dry-run"), s.dry, Msg.ToggleDry, theme)
             ui.kit.button(mut v, "preview", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 1, "Preview plan"), ui.kit.ButtonStyle {}, theme, Msg.Preview)
@@ -292,14 +344,21 @@ pub fn main() -> u8 {
         } catch {
             e => { bloody_hell.log_line("ERROR", "gui start failed: ${e.message}"); std.sys.Stdio.eprintln("error: ${e.message}"); return e.exit }
         }
+        let gpath = if bloody_hell.opt(parsed, "groups") == "" { bloody_hell.groups_path() } else { bloody_hell.opt(parsed, "groups") }
+        let gerr = ""
+        let groups = try { bloody_hell.read_groups(gpath)? } catch {
+            e => { gerr = e.message.clone(); bloody_hell.log_line("ERROR", "gui groups: ${e.message}"); bloody_hell.Groups.empty() }
+        }
         let gui = Gui {
             bots: flags(loaded.bots.len()), projects: flags(loaded.projects.len()),
             cat: loaded, source, state_path: sp, agent: 0, provider: "", model: "", filter: ui.TextField {}, bot_filter: ui.TextField {}, proj_filter: ui.TextField {},
             log_path: bloody_hell.log_path(),
-            dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0, 0, 0], notice: "", want_quit: false,
+            groups: groups, groups_path: gpath, groups_error: gerr, group_name: ui.TextField {},
+            gsel_bots: "", gsel_proj: "", gkind: "bots", glog: "",
+            dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false,
         }
         provide { ui.WindowHost } {
-            ui.app.run("bloody-hell", 1280.0, 720.0, gui, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
+            ui.app.run("bloody-hell", 1280.0, 900.0, gui, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
         }
     }
 }
@@ -341,6 +400,8 @@ pub fn handle_nav(mut s: Gui, key: NavKey) -> NavOutcome {
     for p in 0..PANELS { s.cursors[p] = clamp_cursor(s.cursors[p], lens[p]) }
     let out = nav_step(s.panel, mut s.cursors, lens, key)
     s.panel = out.panel
+    // Only moving inside a group list picks its group and kind; passing through it with Tab does not.
+    if key == NavKey.Up || key == NavKey.Down { sync_group_cursor(mut s) }
     out
 }
 
@@ -351,6 +412,9 @@ pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let vp = visible_projects(s)
     if s.panel == PANEL_BOTS { if vb.len() > 0 { s.bots[vb[c]] = !s.bots[vb[c]] } }
     else if s.panel == PANEL_PROJECTS { if vp.len() > 0 { s.projects[vp[c]] = !s.projects[vp[c]] } }
+    else if s.panel == PANEL_BOT_GROUPS { toggle_group(mut s, "bots", c) }
+    else if s.panel == PANEL_PROJ_GROUPS { toggle_group(mut s, "projects", c) }
+    else if s.panel == PANEL_GROUP_ACTIONS { group_action(mut s, c) }
     else if s.panel == PANEL_AGENTS { pick_agent(mut s, c) }
     else if s.panel == PANEL_PROVIDERS { pick_provider(mut s, c) }
     else if s.panel == PANEL_MODELS { pick_model(mut s, c) }
@@ -391,20 +455,26 @@ fn msg_name(msg: Msg) -> str {
         Msg.CopyError => "copy error",
         Msg.CopyOutput => "copy output",
         Msg.CopyLogPath => "copy log path",
+        Msg.GroupName { .. } => "",
+        Msg.BotGroup { i } => "bot group row $i",
+        Msg.ProjGroup { i } => "project group row $i",
+        Msg.GroupAction { which } => "group action $which",
     }
 }
 
 /// Writes what an action produced to the log file: the plan lines (they carry the orca commands,
 /// outputs and errors) and clipboard or minimize problems.
-fn log_outcome(s: Gui, name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+fn log_outcome(s: Gui, name: str, before: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if name == "preview" || name == "apply" || name == "reload" {
         for line in s.log { bloody_hell.log_line(if is_error_line(line) { "ERROR" } else { "INFO" }, "gui $name: $line") }
     }
-    if s.notice != "" && s.notice != "copied" { bloody_hell.log_line("WARN", "gui $name: ${s.notice}") }
+    if s.glog != "" { bloody_hell.log_line(if s.glog.starts_with("group failed") { "WARN" } else { "INFO" }, "gui ${s.glog}") }
+    if s.glog == "" && s.notice != before && s.notice != "" && s.notice != "copied" { bloody_hell.log_line("WARN", "gui $name: ${s.notice}") }
 }
 
 fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let name = msg_name(msg)
+    let before = s.notice.clone()
     if name != "" { bloody_hell.log_line("INFO", "gui action: $name") }
     match move msg {
         Msg.ToggleBot { i } => s.bots[i] = !s.bots[i],
@@ -422,7 +492,7 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
             if out.activate { activate(mut s) }
             if s.want_quit { cmds.quit() }
             if s.panel != was {
-                if is_text_panel(s.panel) { cmds.focus(ui.key(field_key(s.panel))) }
+                if is_text_panel(s.panel) { cmds.focus(field_id(s.panel)) }
                 else if is_text_panel(was) { cmds.focus(ui.key("root")) }
             }
         },
@@ -438,6 +508,11 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         Msg.CopyError => s.notice = copy_text(error_text(s.log)),
         Msg.CopyOutput => s.notice = copy_text(output_text(s.log)),
         Msg.CopyLogPath => s.notice = copy_text(s.log_path),
+        Msg.GroupName { change } => { let _ = s.group_name.apply_change(change) },
+        Msg.BotGroup { i } => toggle_group(mut s, "bots", i),
+        Msg.ProjGroup { i } => toggle_group(mut s, "projects", i),
+        Msg.GroupAction { which } => group_action(mut s, which),
     }
-    log_outcome(s, name)
+    log_outcome(s, name, before)
+    s.glog = ""
 }

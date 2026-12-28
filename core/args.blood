@@ -10,7 +10,8 @@ pub struct Args {
 fn takes_value(name: str) -> bool {
     name == "bot" || name == "project" || name == "agent" || name == "provider" || name == "model"
         || name == "effort" || name == "fixtures" || name == "state" || name == "prompt"
-        || name == "catalog-agent" || name == "filter"
+        || name == "catalog-agent" || name == "filter" || name == "kind" || name == "member"
+        || name == "group" || name == "groups"
 }
 
 fn takes_none(name: str) -> bool {

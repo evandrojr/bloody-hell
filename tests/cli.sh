@@ -13,6 +13,7 @@ has() { # name needle haystack
 }
 export KIRO_CLI_COMMAND="$root/tests/fake-kiro"
 export BLOODY_HELL_LOG="$tmp/gui.log"
+export BLOODY_HELL_GROUPS="$tmp/groups.json"
 fx="--fixtures $root/core/fixtures --state $tmp/state.json"
 
 out=$("$bh" $fx --json list bots); check "list bots" 0 $?; has "list bots json" '"count":3' "$out"
@@ -62,6 +63,41 @@ has "log has cli set" "INFO cli set bots bot Alfa applied" "$(cat "$tmp/gui.log"
 has "log has failure" "ERROR cli set bots bot Alfa failed" "$(cat "$tmp/gui.log")"
 has "log timestamp" "T" "$(head -1 "$tmp/gui.log")"
 out=$(XDG_STATE_HOME="$tmp/xdg" BLOODY_HELL_LOG= "$bh" log-path); has "xdg state" "$tmp/xdg/bloody-hell/gui.log" "$out"
+
+# groups (own file; fixtures catalog; nothing touches Orca)
+out=$("$bh" $fx --json group list); check "group list empty" 0 $?; has "group list empty json" '"groups":[]' "$out"
+out=$("$bh" $fx --json group create Team --kind bots --member alfa,bot-bbbb --dry-run); check "group create dry-run" 0 $?
+has "group create dry-run shows members" '"members":["Alfa","Beta"]' "$out"
+[ ! -e "$tmp/groups.json" ] && echo "ok   group dry-run writes nothing" || { echo "FAIL group dry-run wrote"; fail=1; }
+out=$("$bh" $fx --json group create Team --kind bots --member alfa,bot-bbbb); check "group create" 0 $?
+[ -e "$tmp/groups.json" ] && echo "ok   groups file written" || { echo "FAIL no groups file"; fail=1; }
+out=$("$bh" $fx --json group create team --kind bots); check "group duplicate" 2 $?
+out=$("$bh" $fx --json group create "  " --kind bots); check "group empty name" 2 $?
+out=$("$bh" $fx --json group create Web --kind projects --member /work/web,api); check "project group" 0 $?
+has "project group stores ids" '"members":["github:acme/web","git:acme/api"]' "$out"
+out=$("$bh" $fx --json group create Bad --kind bots --member ghost); check "group unknown member" 3 $?
+out=$("$bh" $fx --json group add Team --kind bots --member Gama); check "group add" 0 $?
+out=$("$bh" $fx --json group show Team --kind bots); has "group show" '"resolved":["Alfa","Beta","Gama"]' "$out"
+out=$("$bh" $fx --json group remove Team --kind bots --member beta); check "group remove" 0 $?
+out=$("$bh" $fx --json group rename Team Crew --kind bots); check "group rename" 0 $?
+out=$("$bh" $fx --json group show Team --kind bots); check "old name gone" 3 $?
+out=$("$bh" $fx --json group list --kind projects); has "group list kind" '"name":"Web"' "$out"
+# a member that disappeared is ignored with a warning, not deleted
+printf '%s' '{"groups":[{"name":"Old","kind":"bots","members":["Alfa","Vanished"]}]}' > "$tmp/groups.json"
+out=$("$bh" $fx --json set bots --group Old --model alibaba/glm-5.1 --dry-run); check "set --group" 0 $?
+has "set --group plan" '"name":"Alfa"' "$out"
+has "set --group warning" 'member `Vanished` not found' "$out"
+has "member kept in file" 'Vanished' "$(cat "$tmp/groups.json")"
+out=$("$bh" $fx --json set bots --group Old --bot Gama --model alibaba/glm-5.1 --dry-run); has "group + explicit" '"name":"Gama"' "$out"
+out=$("$bh" $fx --json set bots --group Nope --model alibaba/glm-5.1 --dry-run); check "unknown group" 3 $?
+printf '%s' '{"groups":[{"name":"P","kind":"projects","members":["/work/web"]}]}' > "$tmp/groups.json"
+out=$("$bh" $fx --json set projects --group P --agent kiro --dry-run); check "project --group" 0 $?; has "project group plan" '"name":"web"' "$out"
+printf '%s' '{"groups":[{"name":"One","kind":"projects","members":["/work/web"]}]}' > "$tmp/groups.json"
+out=$("$bh" $st --json set projects --group One --agent opencode --model alibaba/glm-5.1); check "project group apply local" 0 $?
+out=$("$bh" $st --json launch --group One --dry-run); check "launch --group" 0 $?; has "launch group worktree" 'path:/work/web' "$out"
+printf '%s' '{broken' > "$tmp/groups.json"
+out=$("$bh" $fx --json group list); check "corrupt groups file" 1 $?; has "corrupt not overwritten" '{broken' "$(cat "$tmp/groups.json")"
+has "group log" "INFO cli group create bots Team" "$(cat "$tmp/gui.log")"
 
 [ $fail = 0 ] && echo "all passed"
 exit $fail

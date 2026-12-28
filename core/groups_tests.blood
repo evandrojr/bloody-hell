@@ -1,0 +1,92 @@
+namespace bloody_hell
+
+fn gcat() -> Catalog needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { AppError } {
+    load_catalog(Source.Fixture { dir: "core/fixtures" }, State { prefs: [] })?
+}
+
+test "groups_path honors override, XDG_CONFIG_HOME and HOME" {
+    assert groups_path_from("/x/g.json", "/xdg", "/h") == "/x/g.json"
+    assert groups_path_from("", "/xdg", "/h") == "/xdg/bloody-hell/groups.json"
+    assert groups_path_from("", "", "/h") == "/h/.config/bloody-hell/groups.json"
+}
+
+test "names are trimmed, non-empty and unique per kind, case-insensitively" {
+    let gs = Groups.empty()
+    create_group(mut gs, "bots", "  Team A ", ["Alfa"])?
+    assert gs.groups[0].name == "Team A"
+    let dup = try { create_group(mut gs, "bots", "team a", [])? }
+    assert dup is .Err(e) && e.exit == EXIT_USAGE
+    let empty = try { create_group(mut gs, "bots", "   ", [])? }
+    assert empty is .Err(e2) && e2.exit == EXIT_USAGE
+    let ctl = try { create_group(mut gs, "bots", "a\nb", [])? }
+    assert ctl is .Err(e3) && e3.exit == EXIT_USAGE
+    let badkind = try { create_group(mut gs, "users", "x", [])? }
+    assert badkind is .Err(e4) && e4.exit == EXIT_USAGE
+    create_group(mut gs, "projects", "Team A", [])?
+    assert gs.groups.len() == 2
+}
+
+test "rename, delete, add and remove members" {
+    let gs = Groups.empty()
+    create_group(mut gs, "bots", "g1", ["Alfa", "alfa", "Beta"])?
+    assert gs.groups[0].members.len() == 2
+    assert add_members(mut gs, "bots", "G1", ["beta", "Gama"])? == 1
+    assert remove_members(mut gs, "bots", "g1", ["ALFA", "ghost"])? == 1
+    assert gs.groups[0].members.len() == 2
+    create_group(mut gs, "bots", "g2", [])?
+    let clash = try { rename_group(mut gs, "bots", "g2", "G1")? }
+    assert clash is .Err(e) && e.exit == EXIT_USAGE
+    rename_group(mut gs, "bots", "g2", "g3")?
+    assert find_group(gs, "bots", "G3") == 1
+    delete_group(mut gs, "bots", "g1")?
+    assert gs.groups.len() == 1
+    let gone = try { delete_group(mut gs, "bots", "g1")? }
+    assert gone is .Err(e2) && e2.exit == EXIT_NOT_FOUND && e2.code == "no_such_group"
+    let wrongkind = try { add_members(mut gs, "projects", "g3", ["x"])? }
+    assert wrongkind is .Err(e3) && e3.exit == EXIT_NOT_FOUND
+}
+
+test "members resolve against the catalog; missing ones are reported and kept" {
+    provide { std.sys.Host } {
+        let cat = gcat()?
+        assert canonical_member(cat, "bots", "bot-bbbb")? == "Beta"
+        assert canonical_member(cat, "bots", "gama")? == "Gama"
+        assert canonical_member(cat, "projects", "/work/api")? == "git:acme/api"
+        assert canonical_member(cat, "projects", "web")? == "github:acme/web"
+        let nb = try { canonical_member(cat, "bots", "ghost")? }
+        assert nb is .Err(e) && e.code == "no_such_bot"
+        let g = Group { name: "g", kind: "bots", members: ["Alfa", "Ghost", "bot-aaaa", "Gama"] }
+        let r = resolve_members(cat, "bots", g.members)
+        assert r.indices.len() == 2 && r.indices[0] == 0 && r.indices[1] == 2
+        assert r.missing.len() == 1 && r.missing[0] == "Ghost"
+        assert missing_warnings(g, r)[0].contains("Ghost")
+        assert g.members.len() == 4
+        let pr = resolve_members(cat, "projects", ["/work/web", "git:acme/api", "nope"])
+        assert pr.indices.len() == 2 && pr.missing.len() == 1
+    }
+}
+
+test "the groups file round-trips atomically and a corrupt file is refused" {
+    provide { std.sys.Host } {
+        let path = "/tmp/bh-groups-test/sub/groups.json"
+        std.sys.Fs.make_dir_all("/tmp/bh-groups-test/sub")?
+        std.sys.write_text(path, "")?
+        assert read_groups(path)?.groups.len() == 0
+        let gs = Groups.empty()
+        create_group(mut gs, "bots", "Team", ["Alfa", "Beta"])?
+        create_group(mut gs, "projects", "Web", ["github:acme/web"])?
+        write_groups(path, gs)?
+        let back = read_groups(path)?
+        assert back == gs
+        assert groups_of_kind(back, "bots", "").len() == 1
+        assert groups_of_kind(back, "bots", "TEA").len() == 1
+        assert groups_of_kind(back, "projects", "tea").len() == 0
+        std.sys.write_text(path, "{not json")?
+        let bad = try { read_groups(path)? }
+        assert bad is .Err(e) && e.code == "groups_corrupt"
+        std.sys.write_text(path, "{\"groups\":[{\"name\":\"x\",\"kind\":\"users\",\"members\":[]}]}")?
+        let badkind = try { read_groups(path)? }
+        assert badkind is .Err(e2) && e2.code == "groups_corrupt"
+        assert read_groups("/tmp/bh-groups-test/missing.json")?.groups.len() == 0
+    }
+}

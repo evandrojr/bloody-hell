@@ -7,7 +7,9 @@ fn fixture_gui() -> Gui needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails
         bots: flags(cat.bots.len()), projects: flags(cat.projects.len()),
         cat, source: src, state_path: "/nonexistent/bh-state.json", agent: 0, provider: "", model: "", filter: ui.TextField {}, bot_filter: ui.TextField {}, proj_filter: ui.TextField {},
         log_path: "/tmp/bh-test.log",
-        dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0, 0, 0], notice: "", want_quit: false,
+        groups: bloody_hell.Groups.empty(), groups_path: "/tmp/bh-gui-groups-test/groups.json", groups_error: "",
+        group_name: ui.TextField {}, gsel_bots: "", gsel_proj: "", gkind: "bots", glog: "",
+        dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false,
     }
 }
 
@@ -225,5 +227,140 @@ test "output_text and the copy actions use the whole log" {
             activate(mut g)
             assert g.notice == "cannot copy: install wl-copy, xclip or xsel"
         }
+    }
+}
+
+fn reset_groups_file(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/tmp/bh-gui-groups-test")?
+    let path = "/tmp/bh-gui-groups-test/$name.json"
+    std.sys.write_text(path, "")?
+    path
+}
+
+test "create a group from the selection, persist it, and select it later" {
+    provide { std.sys.Host } {
+        let gp = reset_groups_file("t1")?
+        let g = fixture_gui()?
+        g.groups_path = gp.clone()
+        g.bots[0] = true
+        g.bots[2] = true
+        g.group_name.set("Team A")
+        g.gkind = "bots"
+        group_action(mut g, 0)
+        assert g.notice.contains("created bots group `Team A` with 2 members")
+        assert g.groups.groups.len() == 1 && g.groups.groups[0].members.len() == 2
+        assert g.group_name.value == ""
+        let disk = bloody_hell.read_groups(gp)?
+        assert disk == g.groups
+        set_all(mut g.bots, false)
+        toggle_group(mut g, "bots", 0)
+        assert g.bots[0] && !g.bots[1] && g.bots[2]
+        assert group_fully_selected(g, visible_groups(g, "bots")[0])
+        toggle_group(mut g, "bots", 0)
+        assert !g.bots[0] && !g.bots[2]
+        g.bots[1] = true
+        toggle_group(mut g, "bots", 0)
+        assert g.bots[0] && g.bots[1] && g.bots[2]
+    }
+}
+
+test "rename, add, remove and delete work on the current group; bad input changes nothing" {
+    provide { std.sys.Host } {
+        let gp = reset_groups_file("t2")?
+        let g = fixture_gui()?
+        g.groups_path = gp.clone()
+        g.group_name.set("g1")
+        group_action(mut g, 0)
+        g.group_name.set("g1")
+        group_action(mut g, 0)
+        assert g.notice.contains("already exists") && g.groups.groups.len() == 1
+        g.group_name.set("")
+        group_action(mut g, 0)
+        assert g.groups.groups.len() == 1
+        g.bots[1] = true
+        group_action(mut g, 3)
+        assert g.groups.groups[0].members.len() == 1
+        g.group_name.set("renamed")
+        group_action(mut g, 1)
+        assert g.groups.groups[0].name == "renamed" && g.gsel_bots == "renamed"
+        group_action(mut g, 4)
+        assert g.groups.groups[0].members.len() == 0
+        group_action(mut g, 2)
+        assert g.groups.groups.len() == 0 && g.gsel_bots == ""
+        group_action(mut g, 2)
+        assert g.notice.contains("pick a bots group first")
+        assert bloody_hell.read_groups(gp)?.groups.len() == 0
+    }
+}
+
+test "project groups are separate from bot groups and missing members are listed, not dropped" {
+    provide { std.sys.Host } {
+        let gp = reset_groups_file("t3")?
+        let g = fixture_gui()?
+        g.groups_path = gp.clone()
+        g.groups = bloody_hell.Groups { groups: [
+            bloody_hell.Group { name: "Mix", kind: "projects", members: ["/work/web", "gone"] },
+            bloody_hell.Group { name: "Mix", kind: "bots", members: ["Alfa"] },
+        ] }
+        assert visible_groups(g, "projects").len() == 1 && visible_groups(g, "bots").len() == 1
+        toggle_group(mut g, "projects", 0)
+        assert g.projects[0] && !g.projects[1]
+        assert g.log.len() == 1 && g.log[0].contains("gone")
+        assert g.groups.groups[0].members.len() == 2
+        assert !group_fully_selected(g, bloody_hell.Group { name: "e", kind: "bots", members: ["ghost"] })
+        g.group_name.set("zzz")
+        assert visible_groups(g, "projects").len() == 0
+    }
+}
+
+test "keyboard: Enter on a group row toggles it and the cursor picks the current group" {
+    provide { std.sys.Host } {
+        let gp = reset_groups_file("t4")?
+        let g = fixture_gui()?
+        g.groups_path = gp.clone()
+        g.groups = bloody_hell.Groups { groups: [
+            bloody_hell.Group { name: "One", kind: "bots", members: ["Alfa"] },
+            bloody_hell.Group { name: "Two", kind: "bots", members: ["Beta", "Gama"] },
+        ] }
+        g.panel = PANEL_GROUP_NAME
+        handle_nav(mut g, NavKey.Down)
+        assert g.panel == PANEL_BOT_GROUPS && g.gsel_bots == "One"
+        handle_nav(mut g, NavKey.Down)
+        assert g.gsel_bots == "Two"
+        let e = handle_nav(mut g, NavKey.Enter)
+        assert e.activate
+        activate(mut g)
+        assert !g.bots[0] && g.bots[1] && g.bots[2]
+        g.panel = PANEL_GROUP_ACTIONS
+        g.cursors[PANEL_GROUP_ACTIONS] = 2
+        activate(mut g)
+        assert g.groups.groups.len() == 1 && g.groups.groups[0].name == "One"
+    }
+}
+
+test "a corrupt groups file blocks writes" {
+    provide { std.sys.Host } {
+        let gp = reset_groups_file("t5")?
+        let g = fixture_gui()?
+        g.groups_path = gp.clone()
+        g.groups_error = "invalid JSON in x"
+        g.group_name.set("n")
+        group_action(mut g, 0)
+        assert g.groups.groups.len() == 0 && g.notice.contains("nothing changed")
+        assert std.sys.Fs.read_text(gp)? == ""
+    }
+}
+
+test "Tab through the project group list does not switch the kind; the kind button does" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.panel = PANEL_GROUP_NAME
+        handle_nav(mut g, NavKey.Tab)
+        handle_nav(mut g, NavKey.Tab)
+        assert g.panel == PANEL_PROJ_GROUPS && g.gkind == "bots"
+        group_action(mut g, 5)
+        assert g.gkind == "projects"
+        group_action(mut g, 5)
+        assert g.gkind == "bots"
     }
 }

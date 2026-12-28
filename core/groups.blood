@@ -1,0 +1,223 @@
+namespace bloody_hell
+
+/// A named set of bots (`kind` is `bots`, members are bot names) or of projects (`kind` is
+/// `projects`, members are project ids). Names are unique per kind, compared case-insensitively.
+@derive(std.Json, Eq, Show)
+pub struct Group {
+    name: str,
+    kind: str,
+    members: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Groups {
+    groups: Vec<Group>,
+}
+
+/// Which catalog entries a group's members point at now, and the members that point at nothing.
+pub struct Resolved {
+    indices: Vec<u64>,
+    missing: Vec<str>,
+}
+
+pub const MAX_GROUP_NAME: u64 = 64
+
+pub fn Groups.empty() -> Groups {
+    Groups { groups: [] }
+}
+
+/// `$BLOODY_HELL_GROUPS`, else `$XDG_CONFIG_HOME/bloody-hell/groups.json`, else
+/// `~/.config/bloody-hell/groups.json`. Pure part of `groups_path`.
+pub fn groups_path_from(override_path: str, xdg_config: str, home: str) -> str {
+    if override_path != "" { return override_path.clone() }
+    if xdg_config != "" { return std.path.join(xdg_config, "bloody-hell/groups.json") }
+    std.path.join(home, ".config/bloody-hell/groups.json")
+}
+
+pub fn groups_path() -> str needs { std.sys.Env } {
+    groups_path_from(
+        std.sys.Env.var_non_empty("BLOODY_HELL_GROUPS") ?? "",
+        std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "",
+        std.sys.Env.var("HOME") ?? ".",
+    )
+}
+
+pub fn valid_kind(kind: str) -> bool {
+    kind == "bots" || kind == "projects"
+}
+
+fn same_text(a: str, b: str) -> bool {
+    std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b)
+}
+
+/// The trimmed group name, or a usage error when it is empty, too long or has control characters.
+pub fn check_name(name: str) -> str fails { AppError } {
+    let n = name.trim()
+    if n == "" { fail AppError.usage("group name cannot be empty") }
+    if n.len() > MAX_GROUP_NAME { fail AppError.usage("group name is longer than $MAX_GROUP_NAME bytes") }
+    for i in 0..n.len() {
+        if n.byte(i) < 32 || n.byte(i) == 127 { fail AppError.usage("group name has a control character") }
+    }
+    n.clone()
+}
+
+/// Index of the group `name` of `kind`, or `std.u64.MAX`.
+pub fn find_group(gs: Groups, kind: str, name: str) -> u64 {
+    loop (i: u64 = 0) {
+        if i >= gs.groups.len() { break std.u64.MAX }
+        if gs.groups[i].kind == kind && same_text(gs.groups[i].name, name.trim()) { break i }
+        continue(i + 1)
+    }
+}
+
+fn need_kind(kind: str) -> () fails { AppError } {
+    if !valid_kind(kind) { fail AppError.usage("--kind must be bots or projects") }
+}
+
+fn need_group(gs: Groups, kind: str, name: str) -> u64 fails { AppError } {
+    let at = find_group(gs, kind, name)
+    if at == std.u64.MAX { fail AppError.not_found("no_such_group", "no $kind group named `${name.trim()}`") }
+    at
+}
+
+fn dedupe(members: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in members {
+        let t = m.trim()
+        if t == "" { continue }
+        let have = false
+        for o in out { if same_text(o, t) { have = true } }
+        if !have { out.push(t.clone()) }
+    }
+    out
+}
+
+/// Adds a new group. Fails (usage) on an empty, invalid or duplicate name.
+pub fn create_group(mut gs: Groups, kind: str, name: str, members: Vec<str>) fails { AppError } {
+    need_kind(kind)?
+    let n = check_name(name)?
+    if find_group(gs, kind, n) != std.u64.MAX { fail AppError.usage("a $kind group named `$n` already exists") }
+    gs.groups.push(Group { name: n.clone(), kind: kind.clone(), members: dedupe(members) })
+}
+
+pub fn delete_group(mut gs: Groups, kind: str, name: str) fails { AppError } {
+    need_kind(kind)?
+    let at = need_group(gs, kind, name)?
+    let keep: Vec<Group> = []
+    for i in 0..gs.groups.len() { if i != at { keep.push(gs.groups[i].clone()) } }
+    gs.groups = keep
+}
+
+pub fn rename_group(mut gs: Groups, kind: str, name: str, new_name: str) fails { AppError } {
+    need_kind(kind)?
+    let at = need_group(gs, kind, name)?
+    let n = check_name(new_name)?
+    let other = find_group(gs, kind, n)
+    if other != std.u64.MAX && other != at { fail AppError.usage("a $kind group named `$n` already exists") }
+    gs.groups[at].name = n
+}
+
+/// Adds members that are not in the group yet (case-insensitive); returns how many were new.
+pub fn add_members(mut gs: Groups, kind: str, name: str, members: Vec<str>) -> u64 fails { AppError } {
+    need_kind(kind)?
+    let at = need_group(gs, kind, name)?
+    let added: u64 = 0
+    for m in dedupe(members) {
+        let have = false
+        for o in gs.groups[at].members { if same_text(o, m) { have = true } }
+        if !have { gs.groups[at].members.push(m.clone()); added += 1 }
+    }
+    added
+}
+
+/// Removes members (case-insensitive); returns how many were removed. Absent ones are ignored.
+pub fn remove_members(mut gs: Groups, kind: str, name: str, members: Vec<str>) -> u64 fails { AppError } {
+    need_kind(kind)?
+    let at = need_group(gs, kind, name)?
+    let keep: Vec<str> = []
+    let removed: u64 = 0
+    for o in gs.groups[at].members {
+        let drop = false
+        for m in members { if same_text(o, m.trim()) { drop = true } }
+        if drop { removed += 1 } else { keep.push(o.clone()) }
+    }
+    gs.groups[at].members = keep
+    removed
+}
+
+fn bot_matches(b: Bot, m: str) -> bool {
+    same_text(b.name, m) || b.id == m
+}
+
+fn project_matches(p: Project, m: str) -> bool {
+    p.id == m || (p.path != "" && p.path == m) || p.repo_id == m
+}
+
+/// The text to store for a bot or project the user named (any accepted spelling): the bot's name
+/// or the project's id. Fails not-found when nothing matches.
+pub fn canonical_member(cat: Catalog, kind: str, text: str) -> str fails { AppError } {
+    let t = text.trim()
+    if kind == "bots" {
+        for b in cat.bots { if bot_matches(b, t) { return b.name.clone() } }
+        fail AppError.not_found("no_such_bot", "no bot named `$t`")
+    }
+    for p in cat.projects { if project_matches(p, t) || same_text(p.name, t) { return p.id.clone() } }
+    fail AppError.not_found("no_such_project", "no project named `$t`")
+}
+
+/// Resolves a group's members against the catalog. Unknown members are listed, never dropped
+/// from the group.
+pub fn resolve_members(cat: Catalog, kind: str, members: Vec<str>) -> Resolved {
+    let out = Resolved { indices: [], missing: [] }
+    for m in members {
+        let hit = std.u64.MAX
+        if kind == "bots" {
+            for i in 0..cat.bots.len() { if hit == std.u64.MAX && bot_matches(cat.bots[i], m) { hit = i } }
+        } else {
+            for i in 0..cat.projects.len() { if hit == std.u64.MAX && project_matches(cat.projects[i], m) { hit = i } }
+        }
+        if hit == std.u64.MAX {
+            out.missing.push(m.clone())
+        } else if !out.indices.contains(hit) {
+            out.indices.push(hit)
+        }
+    }
+    out
+}
+
+/// A warning line per member of `g` that no longer exists.
+pub fn missing_warnings(g: Group, r: Resolved) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in r.missing { out.push("group `${g.name}`: ${g.kind} member `$m` not found (ignored)") }
+    out
+}
+
+/// Reads the groups file. A missing or empty file is "no groups"; a corrupt one is an error, so
+/// the caller never overwrites a file it could not read.
+pub fn read_groups(path: str) -> Groups needs { std.sys.Fs } fails { AppError } {
+    let present = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !present { return Groups.empty() }
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail AppError.failed("groups_unreadable", "cannot read $path") }
+    if text.trim() == "" { return Groups.empty() }
+    let gs = try { std.json.decode<Groups>(text)? } catch { _ => fail AppError.failed("groups_corrupt", "invalid JSON in $path (fix or remove it; nothing was changed)") }
+    for g in gs.groups {
+        if !valid_kind(g.kind) { fail AppError.failed("groups_corrupt", "group `${g.name}` in $path has kind `${g.kind}`") }
+    }
+    gs
+}
+
+/// Writes the file atomically (temp file then rename), creating the folder when needed.
+pub fn write_groups(path: str, gs: Groups) needs { std.sys.Fs } fails { AppError } {
+    let text = try { std.json.format_pretty(std.json.encode(gs))? } catch { std.json.Bad { .. } => std.json.encode(gs) }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str("$text\n"))?
+    } catch {
+        _ => fail AppError.failed("groups_unwritable", "cannot write $path")
+    }
+}
+
+/// The groups of `kind` whose name contains `needle` (case-insensitive), in file order.
+pub fn groups_of_kind(gs: Groups, kind: str, needle: str) -> Vec<Group> {
+    gs.groups.filter { g => g.kind == kind && matches_filter(g.name, needle) }
+}
