@@ -1,0 +1,59 @@
+namespace bloody_hell
+
+test "log_path honors override, XDG_STATE_HOME and HOME" {
+    assert log_path_from("/tmp/x.log", "/xdg", "/home/u") == "/tmp/x.log"
+    assert log_path_from("", "/xdg", "/home/u") == "/xdg/bloody-hell/gui.log"
+    assert log_path_from("", "", "/home/u") == "/home/u/.local/state/bloody-hell/gui.log"
+}
+
+test "redact hides secrets and keeps the rest" {
+    assert redact("orca bot set --bot A --model x/y") == "orca bot set --bot A --model x/y"
+    assert redact("orca --pairing-code abc123 bot list") == "orca --pairing-code [redacted] bot list"
+    assert redact("see orca://pair?code=zzz now") == "see [redacted] now"
+    assert redact("Authorization: Bearer sk-12345") == "Authorization: Bearer [redacted]"
+    assert redact("API_TOKEN=abc other=1") == "API_TOKEN=[redacted] other=1"
+    assert redact("a --token t1\nb") == "a --token [redacted]\nb"
+}
+
+test "format_line flattens newlines and redacts" {
+    assert format_line("T", "INFO", "a\nb") == "T INFO a | b\n"
+    assert format_line("T", "ERROR", "x --token s3") == "T ERROR x --token [redacted]\n"
+}
+
+test "clip shortens long text" {
+    assert clip("abcdef", 10) == "abcdef"
+    assert clip("abcdef", 3) == "abc..."
+}
+
+test "log_line appends and rotates" {
+    provide { std.sys.Host } {
+        let path = "/tmp/bh-log-test/sub/gui.log"
+        std.sys.Fs.make_dir_all("/tmp/bh-log-test/sub")?
+        std.sys.write_text(path, "")?
+        let patch = std.sys.EnvPatch.new().set("BLOODY_HELL_LOG", path)?
+        provide { std.sys.Env.Overlay(patch) } {
+            log_line("INFO", "first")
+            log_line("WARN", "second --token abc")
+            let text = std.sys.Fs.read_text(path)?
+            assert text.contains("INFO first")
+            assert text.contains("WARN second --token [redacted]")
+            assert !text.contains("abc")
+            assert text.lines().len() == 2
+        }
+    }
+}
+
+test "log_line rotates a big file to .1" {
+    provide { std.sys.Host } {
+        let path = "/tmp/bh-log-test/rot/gui.log"
+        std.sys.Fs.make_dir_all("/tmp/bh-log-test/rot")?
+        std.sys.write_text(path, std.text.repeat("x", LOG_MAX_BYTES + 10))?
+        let patch = std.sys.EnvPatch.new().set("BLOODY_HELL_LOG", path)?
+        provide { std.sys.Env.Overlay(patch) } {
+            log_line("INFO", "after rotation")
+        }
+        assert std.sys.Fs.lstat("$path.1")?.len > LOG_MAX_BYTES
+        assert std.sys.Fs.lstat(path)?.len < 200
+        assert std.sys.Fs.read_text(path)?.contains("after rotation")
+    }
+}

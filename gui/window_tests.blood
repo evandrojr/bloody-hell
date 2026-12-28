@@ -1,10 +1,24 @@
 namespace bloody_hell_gui
 
-test "minimize needs X11 and xdotool" {
-    assert minimize_command("x11", ["xdotool"]) == "xdotool getactivewindow windowminimize"
-    assert minimize_command("x11", []) == ""
-    assert minimize_command("wayland", ["xdotool"]) == ""
-    assert minimize_command("", ["xdotool"]) == ""
+fn session(kind: str, desktop: str, tools: Vec<str>, sock: str) -> Session {
+    Session { kind: kind.clone(), desktop: desktop.clone(), tools: tools.clone(), ydotool_socket: sock.clone() }
+}
+
+test "X11 minimizes with xdotool" {
+    assert minimize_script(session("x11", "", ["xdotool"], "")) == "xdotool getactivewindow windowminimize"
+    assert minimize_script(session("x11", "", [], "")) == ""
+}
+
+test "GNOME on Wayland needs ydotool, gsettings and a socket" {
+    let ok = minimize_script(session("wayland", "ubuntu:GNOME", ["ydotool", "gsettings"], "/run/ydotoold.socket"))
+    assert ok.contains("ydotool key 125:1 35:1 35:0 125:0")
+    assert ok.contains("YDOTOOL_SOCKET=/run/ydotoold.socket")
+    assert ok.contains("trap")
+    assert ok.contains("gsettings set org.gnome.desktop.wm.keybindings minimize")
+    assert minimize_script(session("wayland", "ubuntu:GNOME", ["ydotool"], "/run/ydotoold.socket")) == ""
+    assert minimize_script(session("wayland", "ubuntu:GNOME", ["ydotool", "gsettings"], "")) == ""
+    assert minimize_script(session("wayland", "KDE", ["ydotool", "gsettings"], "/s")) == ""
+    assert minimize_script(session("", "", ["xdotool", "ydotool", "gsettings"], "/s")) == ""
 }
 
 test "minimize_window reports the limit on an empty environment" {

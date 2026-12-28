@@ -1,0 +1,102 @@
+namespace bloody_hell
+
+/// The log rotates (copy to `.1`, then truncate) when it grows past this many bytes.
+pub const LOG_MAX_BYTES: u64 = 262144
+
+/// Log file location: `$BLOODY_HELL_LOG`, else `$XDG_STATE_HOME/bloody-hell/gui.log`, else
+/// `~/.local/state/bloody-hell/gui.log`. Pure part of `log_path`.
+pub fn log_path_from(override_path: str, xdg_state: str, home: str) -> str {
+    if override_path != "" { return override_path.clone() }
+    if xdg_state != "" { return std.path.join(xdg_state, "bloody-hell/gui.log") }
+    std.path.join(home, ".local/state/bloody-hell/gui.log")
+}
+
+pub fn log_path() -> str needs { std.sys.Env } {
+    log_path_from(
+        std.sys.Env.var_non_empty("BLOODY_HELL_LOG") ?? "",
+        std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "",
+        std.sys.Env.var("HOME") ?? ".",
+    )
+}
+
+fn secret_key(word: str) -> bool {
+    let w = std.text.ascii_lower_str(word)
+    w == "--pairing-code" || w == "--token" || w == "--api-key" || w == "--password" || w == "--secret"
+}
+
+/// Replaces anything that looks like a secret with `[redacted]`: values of `--token`,
+/// `--pairing-code`, `--api-key`, `--password` and `--secret`, `orca://pair?...` codes, `Bearer`
+/// tokens, and `token=`, `secret=`, `password=`, `key=` pairs.
+pub fn redact(text: str) -> str {
+    let out = ""
+    let hide_next = false
+    let first = true
+    for line_part in text.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        let first_word = true
+        for word in line_part.split(" ") {
+            if !first_word { out.push(" ") }
+            first_word = false
+            let lw = std.text.ascii_lower_str(word)
+            if hide_next {
+                out.push("[redacted]")
+                hide_next = false
+            } else if word.starts_with("orca://pair") {
+                out.push("[redacted]")
+            } else if lw == "bearer" {
+                out.push(word)
+                hide_next = true
+            } else if secret_key(word) {
+                out.push(word)
+                hide_next = true
+            } else {
+                out.push(redact_pair(word))
+            }
+        }
+    }
+    out
+}
+
+fn redact_pair(word: str) -> str {
+    let at = word.find("=") ?? std.u64.MAX
+    if at == std.u64.MAX { return word.clone() }
+    let name = std.text.ascii_lower_str(word[0..at].clone())
+    if name.ends_with("token") || name.ends_with("secret") || name.ends_with("password") || name.ends_with("key") || name.ends_with("pairing-code") {
+        return "${word[0..at + 1].clone()}[redacted]"
+    }
+    word.clone()
+}
+
+/// One log line: `2026-12-28T10:00:00Z INFO message`; newlines in `message` become ` | `.
+pub fn format_line(stamp: str, level: str, message: str) -> str {
+    let flat = redact(message).replace("\n", " | ")
+    "$stamp $level $flat\n"
+}
+
+/// Shortens `text` to `max` bytes (at a char boundary) with a `...` marker.
+pub fn clip(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    let end = text.floor_char_boundary(max)
+    "${text[0..end].clone()}..."
+}
+
+/// Appends one line to the log, rotating when it is too big. Never fails: logging problems must
+/// not break the app, so they are dropped.
+pub fn log_line(level: str, message: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let path = log_path()
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall())
+    let line = format_line(stamp, level, clip(message, 4000))
+    let _ = try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        let big = try { std.sys.Fs.lstat(path)?.len > LOG_MAX_BYTES } catch { std.sys.IoError { .. } => false }
+        if big {
+            std.sys.Fs.copy_file(path, "$path.1")?
+            let t = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+            std.sys.Fs.close(move t)?
+        }
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, line)?
+    }
+}

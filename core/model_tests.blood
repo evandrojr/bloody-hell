@@ -57,3 +57,21 @@ test "filter_providers keeps providers by name or by a matching model" {
     assert by_model.len() == 1 && by_model[0].name == "kiro"
     assert filter_providers(sample(), "opencode", "").len() == 2
 }
+
+test "filter_bots and filter_projects are case-insensitive substring over several fields" {
+    let bots: Vec<Bot> = []
+    bots.push(Bot { id: "b1", name: "Kirito", agent: "hermes", model: "", effort: "", paused: false, specialty: "" })
+    bots.push(Bot { id: "b2", name: "Eva", agent: "kiro", model: "kiro/auto", effort: "", paused: false, specialty: "" })
+    assert filter_bots(bots, "").len() == 2
+    let by_name = filter_bots(bots, "KIR")
+    assert by_name.len() == 2 && by_name[0] == 0 && by_name[1] == 1
+    assert filter_bots(bots, "hermes").len() == 1
+    assert filter_bots(bots, "auto")[0] == 1
+    assert filter_bots(bots, "zzz").len() == 0
+    let ps: Vec<Project> = []
+    ps.push(Project { id: "git:a/web", name: "web", repo_id: "r", path: "/work/Web", agent: "", model: "", effort: "" })
+    ps.push(Project { id: "git:a/api", name: "api", repo_id: "r2", path: "/work/api", agent: "", model: "", effort: "" })
+    assert filter_projects(ps, "WEB").len() == 1
+    assert filter_projects(ps, "/work").len() == 2
+    assert filter_projects(ps, "nope").len() == 0
+}

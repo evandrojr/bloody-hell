@@ -12,6 +12,7 @@ has() { # name needle haystack
   case "$3" in *"$2"*) echo "ok   $1" ;; *) echo "FAIL $1: missing '$2' in: $3"; fail=1 ;; esac
 }
 export KIRO_CLI_COMMAND="$root/tests/fake-kiro"
+export BLOODY_HELL_LOG="$tmp/gui.log"
 fx="--fixtures $root/core/fixtures --state $tmp/state.json"
 
 out=$("$bh" $fx --json list bots); check "list bots" 0 $?; has "list bots json" '"count":3' "$out"
@@ -54,6 +55,13 @@ out=$("$bh" $st --json launch --project web --prompt hi); check "launch" 0 $?
 has "launch logged" "agent launch --agent opencode --model alibaba/glm-5.1" "$(cat "$tmp/orca.log")"
 FAKE_ORCA_FAIL=1 "$bh" $st --json set bots --bot Alfa --effort high >/dev/null; check "orca failure" 1 $?
 out=$(FAKE_ORCA_FAIL=1 "$bh" $st --json set bots --all --model default); check "all failed" 1 $?
+
+out=$("$bh" log-path); check "log-path" 0 $?; has "log-path value" "$tmp/gui.log" "$out"
+out=$("$bh" --json log-path); has "log-path json" '"path":"'"$tmp"'/gui.log"' "$out"
+has "log has cli set" "INFO cli set bots bot Alfa applied" "$(cat "$tmp/gui.log")"
+has "log has failure" "ERROR cli set bots bot Alfa failed" "$(cat "$tmp/gui.log")"
+has "log timestamp" "T" "$(head -1 "$tmp/gui.log")"
+out=$(XDG_STATE_HOME="$tmp/xdg" BLOODY_HELL_LOG= "$bh" log-path); has "xdg state" "$tmp/xdg/bloody-hell/gui.log" "$out"
 
 [ $fail = 0 ] && echo "all passed"
 exit $fail

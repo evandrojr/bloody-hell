@@ -10,6 +10,7 @@ commands:
   set bots     (--bot NAME[,NAME].. | --all) [--agent A] [--provider P] [--model M] [--effort E] [--dry-run]
   set projects (--project NAME[,NAME].. | --all) [--agent A] [--provider P] [--model M] [--effort E] [--dry-run]
   launch --project NAME [--prompt TEXT] [--dry-run]   start the saved agent/model in the project's checkout
+  log-path                                            print the log file path
   help
 
 options:
@@ -41,7 +42,8 @@ fn state_path(a: Args) -> str needs { std.sys.Env } {
     if p == "" { default_state_path() } else { p }
 }
 
-fn show_error(a: Args, e: AppError) -> u8 needs { std.sys.Stdio } {
+fn show_error(a: Args, e: AppError) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    log_line("ERROR", "cli ${std.text.join(a.words, " ")} failed (exit ${e.exit}, ${e.code}): ${e.message}")
     let text = if flag(a, "json") { "${std.json.encode(ErrorOut { ok: false, error: e.clone() })}\n" } else { "error: ${e.message}" }
     if flag(a, "json") { std.sys.Stdio.write_out(std.bytes.of_str(text)) ?? () } else { std.sys.Stdio.eprintln(text) }
     e.exit
@@ -112,12 +114,17 @@ fn launch_cmd(a: Args, cat: Catalog) -> PlanOut needs { std.sys.Process, std.sys
     PlanOut { ok: failed == 0, command: "launch", dry_run: dry, failed, actions: [act], warnings: cat.warnings.clone() }
 }
 
-fn dispatch(a: Args) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { AppError } {
+fn dispatch(a: Args) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { AppError } {
     if a.words.len() == 0 || flag(a, "help") || a.words[0] == "help" {
         emit(HELP)?
         return EXIT_OK
     }
     let cmd = a.words[0].clone()
+    if cmd == "log-path" {
+        let p = log_path()
+        emit(if flag(a, "json") { "{\"ok\":true,\"command\":\"log-path\",\"path\":${std.json.encode(p)}}\n" } else { "$p\n" })?
+        return EXIT_OK
+    }
     if cmd != "list" && cmd != "set" && cmd != "launch" { fail AppError.usage("unknown command `$cmd`") }
     let sp = state_path(a)
     let st = read_state(sp)?
@@ -127,6 +134,11 @@ fn dispatch(a: Args) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std
         return EXIT_OK
     }
     let out = if cmd == "set" { set_cmd(a, cat, mut st, sp)? } else { launch_cmd(a, cat)? }
+    for act in out.actions {
+        let lvl = if act.status == "failed" { "ERROR" } else { "INFO" }
+        let dry_tag = if out.dry_run { " (dry-run)" } else { "" }
+        log_line(lvl, "cli ${out.command}$dry_tag ${act.kind} ${act.name} ${act.status} ${std.text.join(act.command, " ")} ${act.message}")
+    }
     emit(if flag(a, "json") { "${std.json.encode(out)}\n" } else { text_plan(out) })?
     if out.failed == 0 { EXIT_OK } else if out.failed < out.actions.len() { EXIT_PARTIAL } else { EXIT_FAILED }
 }

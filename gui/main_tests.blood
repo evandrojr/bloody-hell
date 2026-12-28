@@ -5,8 +5,9 @@ fn fixture_gui() -> Gui needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails
     let cat = bloody_hell.load_catalog(src, bloody_hell.State { prefs: [] })?
     Gui {
         bots: flags(cat.bots.len()), projects: flags(cat.projects.len()),
-        cat, source: src, state_path: "/nonexistent/bh-state.json", agent: 0, provider: "", model: "", filter: ui.TextField {},
-        dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0], notice: "",
+        cat, source: src, state_path: "/nonexistent/bh-state.json", agent: 0, provider: "", model: "", filter: ui.TextField {}, bot_filter: ui.TextField {}, proj_filter: ui.TextField {},
+        log_path: "/tmp/bh-test.log",
+        dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0, 0, 0], notice: "", want_quit: false,
     }
 }
 
@@ -100,6 +101,8 @@ test "arrow keys move the cursor and Enter toggles the bot under it" {
         activate(mut g)
         assert g.bots[1] && !g.bots[0]
         handle_nav(mut g, NavKey.Right)
+        assert g.panel == PANEL_PROJECT_FILTER
+        handle_nav(mut g, NavKey.Down)
         assert g.panel == PANEL_PROJECTS
         handle_nav(mut g, NavKey.Enter)
         activate(mut g)
@@ -160,5 +163,67 @@ test "a failed run leaves error text to copy, a clean preview does not" {
         g.model = "nope/x"
         run_plan(mut g, false)
         assert error_text(g.log).contains("unknown_model") || error_text(g.log).contains("not in the")
+    }
+}
+
+test "the bot filter box narrows the bot list and selection maps to catalog indexes" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        assert visible_bots(g).len() == 3
+        g.bot_filter.set("GAMA")
+        let vb = visible_bots(g)
+        assert vb.len() == 1 && vb[0] == 2
+        g.panel = PANEL_BOTS
+        activate(mut g)
+        assert g.bots[2] && !g.bots[0] && !g.bots[1]
+        g.bot_filter.set("hermes")
+        assert visible_bots(g).len() == 1 && visible_bots(g)[0] == 1
+        g.bot_filter.set("")
+        set_many(mut g.bots, visible_bots(g), true)
+        assert count_on(g.bots) == 3
+    }
+}
+
+test "the project filter box is independent of the bot and model filters" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.proj_filter.set("API")
+        assert visible_projects(g).len() == 1
+        assert visible_bots(g).len() == 3
+        assert visible_models(g).len() == 7
+        g.filter.set("opus")
+        assert visible_projects(g).len() == 1
+        g.panel = PANEL_PROJECTS
+        activate(mut g)
+        assert g.projects[1] && !g.projects[0]
+    }
+}
+
+test "text boxes sit between the lists in the focus order" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.panel = PANEL_BOTS
+        handle_nav(mut g, NavKey.Up)
+        assert g.panel == PANEL_BOT_FILTER
+        handle_nav(mut g, NavKey.Tab)
+        assert g.panel == PANEL_BOTS
+        handle_nav(mut g, NavKey.Tab)
+        assert g.panel == PANEL_PROJECT_FILTER
+    }
+}
+
+test "output_text and the copy actions use the whole log" {
+    assert output_text([]) == "(no output)"
+    let log: Vec<str> = ["a", "b"]
+    assert output_text(log) == "a\nb"
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Empty } {
+            let g = fixture_gui()?
+            g.log.push("x")
+            g.panel = PANEL_ACTIONS
+            g.cursors[PANEL_ACTIONS] = 4
+            activate(mut g)
+            assert g.notice == "cannot copy: install wl-copy, xclip or xsel"
+        }
     }
 }

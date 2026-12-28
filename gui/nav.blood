@@ -1,14 +1,21 @@
 namespace bloody_hell_gui
 
-/// Panels in focus order: the filter box, the five lists, and the action buttons.
+/// Panels in focus order: three filter boxes, the five lists, and the action buttons.
 pub const PANEL_FILTER: u64 = 0
-pub const PANEL_BOTS: u64 = 1
-pub const PANEL_PROJECTS: u64 = 2
-pub const PANEL_AGENTS: u64 = 3
-pub const PANEL_PROVIDERS: u64 = 4
-pub const PANEL_MODELS: u64 = 5
-pub const PANEL_ACTIONS: u64 = 6
-pub const PANELS: u64 = 7
+pub const PANEL_BOT_FILTER: u64 = 1
+pub const PANEL_BOTS: u64 = 2
+pub const PANEL_PROJECT_FILTER: u64 = 3
+pub const PANEL_PROJECTS: u64 = 4
+pub const PANEL_AGENTS: u64 = 5
+pub const PANEL_PROVIDERS: u64 = 6
+pub const PANEL_MODELS: u64 = 7
+pub const PANEL_ACTIONS: u64 = 8
+pub const PANELS: u64 = 9
+
+/// True for the panels that are text boxes (they take typing and have no cursor rows).
+pub fn is_text_panel(p: u64) -> bool {
+    p == PANEL_FILTER || p == PANEL_BOT_FILTER || p == PANEL_PROJECT_FILTER
+}
 
 /// A navigation key, independent of the ui toolkit.
 @derive(Copy, Eq, Show)
@@ -20,9 +27,10 @@ pub enum NavKey { Up, Down, Left, Right, Tab, BackTab, Enter }
 pub struct NavOutcome { panel: u64, activate: bool }
 
 /// Moves the focus or a cursor. `cursors` has one entry per panel and `lens` the row count of
-/// each panel (the filter box counts as 1). Up and Down move the cursor of the focused list and
-/// stop at its ends; Down in the filter box enters the bots list. Left, Right and Tab change
-/// panel (Tab wraps); Enter in the filter box enters the bots list, elsewhere it activates.
+/// each panel (text boxes count as 1). Up and Down move the cursor of the focused list and stop at
+/// its ends; Up at the top of a list enters the text box above it, and Down or Enter in a text
+/// box enters the panel after it. Left, Right and Tab change panel (Tab wraps); Enter activates
+/// the row under the cursor.
 pub fn nav_step(panel: u64, mut cursors: Vec<u64>, lens: Vec<u64>, key: NavKey) -> NavOutcome {
     let p = if panel < PANELS { panel } else { PANEL_BOTS }
     match key {
@@ -31,17 +39,19 @@ pub fn nav_step(panel: u64, mut cursors: Vec<u64>, lens: Vec<u64>, key: NavKey) 
         NavKey.Left => NavOutcome { panel: if p == 0 { 0 } else { p - 1 }, activate: false },
         NavKey.Right => NavOutcome { panel: if p + 1 >= PANELS { p } else { p + 1 }, activate: false },
         NavKey.Up => {
-            if p != PANEL_FILTER && cursors[p] > 0 { cursors[p] -= 1 }
+            if is_text_panel(p) { return NavOutcome { panel: p, activate: false } }
+            if cursors[p] > 0 { cursors[p] -= 1; return NavOutcome { panel: p, activate: false } }
+            if p > 0 && is_text_panel(p - 1) { return NavOutcome { panel: p - 1, activate: false } }
             NavOutcome { panel: p, activate: false }
         },
         NavKey.Down => {
-            if p == PANEL_FILTER { return NavOutcome { panel: PANEL_BOTS, activate: false } }
+            if is_text_panel(p) { return NavOutcome { panel: p + 1, activate: false } }
             let n = lens[p]
             if n > 0 && cursors[p] + 1 < n { cursors[p] += 1 }
             NavOutcome { panel: p, activate: false }
         },
         NavKey.Enter => {
-            if p == PANEL_FILTER { return NavOutcome { panel: PANEL_BOTS, activate: false } }
+            if is_text_panel(p) { return NavOutcome { panel: p + 1, activate: false } }
             NavOutcome { panel: p, activate: lens[p] > 0 }
         },
     }

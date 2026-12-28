@@ -1,32 +1,69 @@
 namespace bloody_hell_gui
 
-pub const MINIMIZE_UNSUPPORTED: str = "minimize: not available on a Wayland window (ui has no minimize API); use the title bar"
+pub const MINIMIZE_UNSUPPORTED: str = "minimize unavailable: needs X11 + xdotool, or GNOME on Wayland with ydotool (ydotoold running) and gsettings; use the title bar"
 
-/// Shell command that minimizes the focused window, or `""` when this session cannot do it.
-/// Blood's `ui` exposes only `cmds.quit()` and `cmds.fullscreen()`, so minimizing works only on X11
-/// (or XWayland) with `xdotool`, where the focused window is ours because the button was just clicked.
-pub fn minimize_command(session_type: str, available: Vec<str>) -> str {
-    if session_type == "x11" && available.contains("xdotool") { return "xdotool getactivewindow windowminimize" }
+/// What this session offers for minimizing, as the names of the tools found and the session.
+pub struct Session {
+    kind: str,
+    desktop: str,
+    tools: Vec<str>,
+    ydotool_socket: str,
+}
+
+/// The shell script that minimizes the focused window (the one whose button was just clicked), or
+/// `""` when this session cannot do it. Blood's `ui` has no minimize call (only `cmds.quit()` and
+/// `cmds.fullscreen()`), and Wayland gives a client no other way, so:
+///
+/// - X11 or XWayland: `xdotool getactivewindow windowminimize`.
+/// - GNOME on Wayland: GNOME's minimize shortcut is unset by default on some setups, so the script
+///   binds `<Super>h` for a moment, presses it through `ydotool` (uinput), then writes the user's
+///   original `minimize` binding back, even when ydotool fails.
+pub fn minimize_script(s: Session) -> str {
+    if s.kind == "x11" && s.tools.contains("xdotool") { return "xdotool getactivewindow windowminimize" }
+    let gnome = s.desktop.contains("GNOME")
+    if s.kind == "wayland" && gnome && s.tools.contains("ydotool") && s.tools.contains("gsettings") && s.ydotool_socket != "" {
+        let schema = "org.gnome.desktop.wm.keybindings"
+        return "orig=$$(gsettings get $schema minimize) || exit 1; trap 'gsettings set $schema minimize \"$$orig\"' EXIT; gsettings set $schema minimize \"['<Super>h']\" || exit 1; sleep 0.3; YDOTOOL_SOCKET=${s.ydotool_socket} ydotool key 125:1 35:1 35:0 125:0; sleep 0.2"
+    }
     ""
+}
+
+/// First existing ydotoold socket: `$YDOTOOL_SOCKET`, `$XDG_RUNTIME_DIR/.ydotool_socket`,
+/// `/run/ydotoold.socket`, `/tmp/.ydotool_socket`; `""` when none.
+fn find_ydotool_socket() -> str needs { std.sys.Fs, std.sys.Env } {
+    let cands: Vec<str> = []
+    if std.sys.Env.var_non_empty("YDOTOOL_SOCKET") is .Some(p) { cands.push(p) }
+    if std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(d) { cands.push(std.path.join(d, ".ydotool_socket")) }
+    cands.push("/run/ydotoold.socket")
+    cands.push("/tmp/.ydotool_socket")
+    for c in cands {
+        let there = try { std.sys.Fs.exists(c)? } catch { std.sys.IoError { .. } => false }
+        if there { return c.clone() }
+    }
+    ""
+}
+
+pub fn detect_session() -> Session needs { std.sys.Fs, std.sys.Env } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    let tools: Vec<str> = []
+    for t in ["xdotool", "ydotool", "gsettings"] { if on_path(t, path) { tools.push(t.clone()) } }
+    Session {
+        kind: std.sys.Env.var("XDG_SESSION_TYPE") ?? "",
+        desktop: std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "",
+        tools,
+        ydotool_socket: find_ydotool_socket(),
+    }
 }
 
 /// Minimizes the window if possible; returns a short notice (`""` on success).
 pub fn minimize_window() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let session = std.sys.Env.var("XDG_SESSION_TYPE") ?? ""
-    let path = std.sys.Env.var("PATH") ?? ""
-    let have: Vec<str> = []
-    for dir in path.split(":") {
-        if dir == "" { continue }
-        let found = try { std.sys.Fs.exists(std.path.join(dir, "xdotool"))? } catch { std.sys.IoError { .. } => false }
-        if found { have.push("xdotool") }
-    }
-    let cmd = minimize_command(session, have)
-    if cmd == "" { return MINIMIZE_UNSUPPORTED }
+    let script = minimize_script(detect_session())
+    if script == "" { return MINIMIZE_UNSUPPORTED }
     try {
-        let _ = std.sys.Process.run(std.sys.argv_command(["sh", "-c", "$cmd >/dev/null 2>&1"]))?
+        let _ = std.sys.Process.run(std.sys.argv_command(["sh", "-c", script]))?
         ""
     } catch {
-        std.sys.Nonzero { .. } => "minimize failed",
-        std.sys.IoError { .. } => "minimize failed",
+        std.sys.Nonzero { .. } => "minimize failed: the helper command exited with an error",
+        std.sys.IoError { .. } => "minimize failed: could not run sh",
     }
 }

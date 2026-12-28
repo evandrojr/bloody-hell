@@ -18,6 +18,11 @@ pub fn is_error_line(line: str) -> bool {
         || line.contains("read-only") || line.starts_with("reload failed")
 }
 
+/// The whole command output, or a short note when there is none.
+pub fn output_text(log: Vec<str>) -> str {
+    if log.len() == 0 { "(no output)" } else { std.text.join(log, "\n") }
+}
+
 /// The full log text when it holds an error, else `""` (no Copy button).
 pub fn error_text(log: Vec<str>) -> str {
     let any = false

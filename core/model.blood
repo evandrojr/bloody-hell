@@ -150,3 +150,23 @@ fn has_match(models: Vec<ModelInfo>, provider: str, needle: str) -> bool {
     }
     false
 }
+
+/// Indexes of the bots whose name, id, agent or model contains `needle`.
+pub fn filter_bots(bots: Vec<Bot>, needle: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..bots.len() {
+        let b = bots[i]
+        if matches_filter(b.name, needle) || matches_filter(b.id, needle) || matches_filter(b.agent, needle) || matches_filter(b.model, needle) { out.push(i) }
+    }
+    out
+}
+
+/// Indexes of the projects whose name, id, path, agent or model contains `needle`.
+pub fn filter_projects(projects: Vec<Project>, needle: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if matches_filter(p.name, needle) || matches_filter(p.id, needle) || matches_filter(p.path, needle) || matches_filter(p.agent, needle) || matches_filter(p.model, needle) { out.push(i) }
+    }
+    out
+}

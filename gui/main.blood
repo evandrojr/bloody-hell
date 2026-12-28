@@ -19,6 +19,10 @@ pub enum Msg {
     CopyError,
     Minimize,
     Close,
+    BotFilter { change: ui.FieldChange },
+    ProjectFilter { change: ui.FieldChange },
+    CopyOutput,
+    CopyLogPath,
 }
 
 /// Window state. `agent` is 0 for "leave as is", else index + 1 into the agent list. `provider`
@@ -34,12 +38,16 @@ pub struct Gui {
     provider: str,
     model: str,
     filter: ui.TextField,
+    bot_filter: ui.TextField,
+    proj_filter: ui.TextField,
+    log_path: str,
     dry: bool,
     effort: str,
     log: Vec<str>,
     panel: u64,
     cursors: Vec<u64>,
     notice: str,
+    want_quit: bool,
 }
 
 fn flags(n: u64) -> Vec<bool> {
@@ -60,6 +68,21 @@ fn count_on(v: Vec<bool>) -> u64 {
 
 fn agent_id(s: Gui) -> str {
     if s.agent > 0 && s.agent <= s.cat.agents.len() { s.cat.agents[s.agent - 1].id.clone() } else { "" }
+}
+
+/// Indexes (into the catalog) of the bots matching the bot filter box.
+pub fn visible_bots(s: Gui) -> Vec<u64> {
+    bloody_hell.filter_bots(s.cat.bots, s.bot_filter.value)
+}
+
+/// Indexes (into the catalog) of the projects matching the project filter box.
+pub fn visible_projects(s: Gui) -> Vec<u64> {
+    bloody_hell.filter_projects(s.cat.projects, s.proj_filter.value)
+}
+
+/// Sets the checkbox of every index in `idx`.
+fn set_many(mut v: Vec<bool>, idx: Vec<u64>, on: bool) {
+    for i in idx { v[i] = on }
 }
 
 /// Providers shown: those matching the filter text.
@@ -130,8 +153,16 @@ fn check(on: bool) -> ui.kit.CheckState {
 
 /// Row count of each panel, in panel order (lists count their "keep current" row).
 fn panel_lens(s: Gui) -> Vec<u64> {
-    [1, s.cat.bots.len(), s.cat.projects.len(), s.cat.agents.len() + 1,
-     visible_providers(s).len() + 1, visible_models(s).len() + 1, 4]
+    [1, 1, visible_bots(s).len(), 1, visible_projects(s).len(), s.cat.agents.len() + 1,
+     visible_providers(s).len() + 1, visible_models(s).len() + 1, ACTION_ROWS]
+}
+
+/// Rows of the action panel: Dry-run, Preview, Apply, Reload, Copy output, Copy log path, Minimize, Close.
+pub const ACTION_ROWS: u64 = 8
+
+/// The `ui` key of the text box of a text panel.
+fn field_key(p: u64) -> str {
+    if p == PANEL_BOT_FILTER { "bot-filter" } else if p == PANEL_PROJECT_FILTER { "proj-filter" } else { "filter" }
 }
 
 fn cur(s: Gui, panel: u64) -> u64 {
@@ -146,47 +177,55 @@ fn bind_nav(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Tab, ui.Mods {}, Msg.Nav { key: NavKey.Tab })
     v.key(ui.KeyIn.Tab, ui.Mods { shift: true }, Msg.Nav { key: NavKey.BackTab })
     v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Nav { key: NavKey.Enter })
+    // Ctrl+C copies the command output unless a text box has a selection (it then copies that).
+    v.key(ui.KeyIn.Char { ch: 99 }, ui.Mods { cmd: true }, Msg.CopyOutput)
 }
 
 fn draw(s: Gui, mut v: ui.View<Msg>) {
     let theme = ui.tokens.Theme.Dark
     let provs = visible_providers(s)
     let models = visible_models(s)
+    let vbots = visible_bots(s)
+    let vprojects = visible_projects(s)
     let fp = s.panel
     v.col("root", ui.Box { gap: 10.0, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
         bind_nav(mut v)
         v.row("titlebar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             ui.kit.section_heading(mut v, "title", "bloody-hell: batch model and provider selection for Orca", theme)
-            ui.kit.button(mut v, "minimize", "Minimize", ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, theme, Msg.Minimize)
-            ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { size: .Sm, kind: .Danger }, theme, Msg.Close)
+            ui.kit.button(mut v, "minimize", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 6, "Minimize"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, theme, Msg.Minimize)
+            ui.kit.button(mut v, "close", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 7, "Close"), ui.kit.ButtonStyle { size: .Sm, kind: .Danger }, theme, Msg.Close)
         }
-        ui.kit.field(mut v, "filter", mark_heading(fp, PANEL_FILTER, "Filter providers and models"), s.filter, theme, { move c => Msg.Filter { change: c } })
+        ui.kit.field(mut v, "filter", mark_heading(fp, PANEL_FILTER, "Filter providers and models (type to narrow the lists)"), s.filter, theme, { move c => Msg.Filter { change: c } })
         v.row("cols", ui.Box { gap: 12.0, h: .Fill }) { mut v =>
             v.col("bots", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-                ui.kit.section_heading(mut v, "bots-h", mark_heading(fp, PANEL_BOTS, "Bots (${count_on(s.bots)}/${s.cat.bots.len()})"), theme)
+                ui.kit.section_heading(mut v, "bots-h", mark_heading(fp, PANEL_BOTS, "Bots (${count_on(s.bots)} selected, ${vbots.len()}/${s.cat.bots.len()} shown)"), theme)
+                ui.kit.field(mut v, "bot-filter", mark_heading(fp, PANEL_BOT_FILTER, "Filter bots"), s.bot_filter, theme, { move c => Msg.BotFilter { change: c } })
                 v.row("bots-b", ui.Box { gap: 6.0 }) { mut v =>
-                    ui.kit.button(mut v, "bots-all", "All", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.BotsAll)
+                    ui.kit.button(mut v, "bots-all", "All shown", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.BotsAll)
                     ui.kit.button(mut v, "bots-none", "None", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.BotsNone)
                 }
                 v.scroll("bots-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
-                    for i in 0..s.cat.bots.len() {
+                    for k in 0..vbots.len() {
+                        let i = vbots[k]
                         let b = s.cat.bots[i]
                         let m = if b.model == "" { "default model" } else { b.model.clone() }
-                        ui.kit.checkbox(mut v, "bot$i", mark_row(fp, PANEL_BOTS, cur(s, PANEL_BOTS), i, "${b.name}  [${b.agent}] $m"), check(s.bots[i]), Msg.ToggleBot { i }, theme)
+                        ui.kit.checkbox(mut v, "bot$i", mark_row(fp, PANEL_BOTS, cur(s, PANEL_BOTS), k, "${b.name}  [${b.agent}] $m"), check(s.bots[i]), Msg.ToggleBot { i }, theme)
                     }
                 }
             }
             v.col("projects", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-                ui.kit.section_heading(mut v, "proj-h", mark_heading(fp, PANEL_PROJECTS, "Projects (${count_on(s.projects)}/${s.cat.projects.len()})"), theme)
+                ui.kit.section_heading(mut v, "proj-h", mark_heading(fp, PANEL_PROJECTS, "Projects (${count_on(s.projects)} selected, ${vprojects.len()}/${s.cat.projects.len()} shown)"), theme)
+                ui.kit.field(mut v, "proj-filter", mark_heading(fp, PANEL_PROJECT_FILTER, "Filter projects"), s.proj_filter, theme, { move c => Msg.ProjectFilter { change: c } })
                 v.row("proj-b", ui.Box { gap: 6.0 }) { mut v =>
-                    ui.kit.button(mut v, "proj-all", "All", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.ProjectsAll)
+                    ui.kit.button(mut v, "proj-all", "All shown", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.ProjectsAll)
                     ui.kit.button(mut v, "proj-none", "None", ui.kit.ButtonStyle { size: .Sm }, theme, Msg.ProjectsNone)
                 }
                 v.scroll("proj-s", ui.Box { gap: 2.0, h: .Fill }) { mut v =>
-                    for i in 0..s.cat.projects.len() {
+                    for k in 0..vprojects.len() {
+                        let i = vprojects[k]
                         let p = s.cat.projects[i]
                         let m = if p.model == "" { "default model" } else { p.model.clone() }
-                        ui.kit.checkbox(mut v, "proj$i", mark_row(fp, PANEL_PROJECTS, cur(s, PANEL_PROJECTS), i, "${p.name}  $m"), check(s.projects[i]), Msg.ToggleProject { i }, theme)
+                        ui.kit.checkbox(mut v, "proj$i", mark_row(fp, PANEL_PROJECTS, cur(s, PANEL_PROJECTS), k, "${p.name}  $m"), check(s.projects[i]), Msg.ToggleProject { i }, theme)
                     }
                 }
             }
@@ -223,6 +262,8 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
             ui.kit.button(mut v, "preview", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 1, "Preview plan"), ui.kit.ButtonStyle {}, theme, Msg.Preview)
             ui.kit.button(mut v, "apply", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 2, "Apply"), ui.kit.ButtonStyle { kind: .Primary }, theme, Msg.Apply)
             ui.kit.button(mut v, "reload", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 3, "Reload"), ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.Reload)
+            ui.kit.button(mut v, "copy-out", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 4, "Copy output"), ui.kit.ButtonStyle {}, theme, Msg.CopyOutput)
+            ui.kit.button(mut v, "copy-log", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 5, "Copy log path"), ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.CopyLogPath)
         }
         let err = error_text(s.log)
         if err != "" || s.notice != "" {
@@ -234,6 +275,7 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
         v.scroll("log", ui.Box { gap: 1.0, h: .Fixed { pt: 150.0 } }) { mut v =>
             for i in 0..s.log.len() { v.label(s.log[i].clone()) }
         }
+        v.label("Log file: ${s.log_path}")
     }
 }
 
@@ -241,18 +283,20 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let parsed = try { bloody_hell.parse_args(std.os.args())? } catch { e => { std.sys.Stdio.eprintln("error: ${e.message}"); return e.exit } }
         let dir = bloody_hell.opt(parsed, "fixtures")
-        let source = if dir == "" { bloody_hell.Source.Live } else { bloody_hell.Source.Fixture { dir } }
+        let source = if dir == "" { bloody_hell.Source.Live } else { bloody_hell.Source.Fixture { dir: dir.clone() } }
         let sp = if bloody_hell.opt(parsed, "state") == "" { bloody_hell.default_state_path() } else { bloody_hell.opt(parsed, "state") }
+        bloody_hell.log_line("INFO", "gui start fixtures=${dir} state=${sp}")
         let loaded = try {
             let st = bloody_hell.read_state(sp)?
             bloody_hell.load_catalog(source, st)?
         } catch {
-            e => { std.sys.Stdio.eprintln("error: ${e.message}"); return e.exit }
+            e => { bloody_hell.log_line("ERROR", "gui start failed: ${e.message}"); std.sys.Stdio.eprintln("error: ${e.message}"); return e.exit }
         }
         let gui = Gui {
             bots: flags(loaded.bots.len()), projects: flags(loaded.projects.len()),
-            cat: loaded, source, state_path: sp, agent: 0, provider: "", model: "", filter: ui.TextField {},
-            dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0], notice: "",
+            cat: loaded, source, state_path: sp, agent: 0, provider: "", model: "", filter: ui.TextField {}, bot_filter: ui.TextField {}, proj_filter: ui.TextField {},
+            log_path: bloody_hell.log_path(),
+            dry: true, effort: "", log: [], panel: PANEL_BOTS, cursors: [0, 0, 0, 0, 0, 0, 0, 0, 0], notice: "", want_quit: false,
         }
         provide { ui.WindowHost } {
             ui.app.run("bloody-hell", 1280.0, 720.0, gui, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
@@ -303,8 +347,10 @@ pub fn handle_nav(mut s: Gui, key: NavKey) -> NavOutcome {
 /// Enter on the row under the cursor of the focused panel.
 pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let c = cur(s, s.panel)
-    if s.panel == PANEL_BOTS { s.bots[c] = !s.bots[c] }
-    else if s.panel == PANEL_PROJECTS { s.projects[c] = !s.projects[c] }
+    let vb = visible_bots(s)
+    let vp = visible_projects(s)
+    if s.panel == PANEL_BOTS { if vb.len() > 0 { s.bots[vb[c]] = !s.bots[vb[c]] } }
+    else if s.panel == PANEL_PROJECTS { if vp.len() > 0 { s.projects[vp[c]] = !s.projects[vp[c]] } }
     else if s.panel == PANEL_AGENTS { pick_agent(mut s, c) }
     else if s.panel == PANEL_PROVIDERS { pick_provider(mut s, c) }
     else if s.panel == PANEL_MODELS { pick_model(mut s, c) }
@@ -312,17 +358,60 @@ pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
         if c == 0 { s.dry = !s.dry }
         else if c == 1 { run_plan(mut s, false) }
         else if c == 2 { run_plan(mut s, true) }
-        else { reload(mut s) }
+        else if c == 3 { reload(mut s) }
+        else if c == 4 { s.notice = copy_text(output_text(s.log)) }
+        else if c == 5 { s.notice = copy_text(s.log_path) }
+        else if c == 6 { s.notice = minimize_window() }
+        else { s.want_quit = true }
     }
 }
 
-fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+/// Short action name for the log (no typed text).
+fn msg_name(msg: Msg) -> str {
+    match msg {
+        Msg.ToggleBot { i } => "toggle bot $i",
+        Msg.ToggleProject { i } => "toggle project $i",
+        Msg.BotsAll => "bots: all shown",
+        Msg.BotsNone => "bots: none",
+        Msg.ProjectsAll => "projects: all shown",
+        Msg.ProjectsNone => "projects: none",
+        Msg.PickAgent { i } => "pick agent $i",
+        Msg.PickProvider { i } => "pick provider $i",
+        Msg.PickModel { i } => "pick model $i",
+        Msg.Nav { .. } => "",
+        Msg.Filter { .. } => "",
+        Msg.BotFilter { .. } => "",
+        Msg.ProjectFilter { .. } => "",
+        Msg.ToggleDry => "toggle dry-run",
+        Msg.Preview => "preview",
+        Msg.Apply => "apply",
+        Msg.Reload => "reload",
+        Msg.Minimize => "minimize",
+        Msg.Close => "close",
+        Msg.CopyError => "copy error",
+        Msg.CopyOutput => "copy output",
+        Msg.CopyLogPath => "copy log path",
+    }
+}
+
+/// Writes what an action produced to the log file: the plan lines (they carry the orca commands,
+/// outputs and errors) and clipboard or minimize problems.
+fn log_outcome(s: Gui, name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if name == "preview" || name == "apply" || name == "reload" {
+        for line in s.log { bloody_hell.log_line(if is_error_line(line) { "ERROR" } else { "INFO" }, "gui $name: $line") }
+    }
+    if s.notice != "" && s.notice != "copied" { bloody_hell.log_line("WARN", "gui $name: ${s.notice}") }
+}
+
+fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let name = msg_name(msg)
+    if name != "" { bloody_hell.log_line("INFO", "gui action: $name") }
     match move msg {
         Msg.ToggleBot { i } => s.bots[i] = !s.bots[i],
         Msg.ToggleProject { i } => s.projects[i] = !s.projects[i],
-        Msg.BotsAll => set_all(mut s.bots, true),
+        Msg.BotsAll => set_many(mut s.bots, visible_bots(s), true),
         Msg.BotsNone => set_all(mut s.bots, false),
-        Msg.ProjectsAll => set_all(mut s.projects, true),
+        Msg.ProjectsAll => set_many(mut s.projects, visible_projects(s), true),
         Msg.ProjectsNone => set_all(mut s.projects, false),
         Msg.PickAgent { i } => pick_agent(mut s, i),
         Msg.PickProvider { i } => pick_provider(mut s, i),
@@ -331,10 +420,15 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
             let was = s.panel
             let out = handle_nav(mut s, key)
             if out.activate { activate(mut s) }
-            if s.panel == PANEL_FILTER && was != PANEL_FILTER { cmds.focus(ui.key("filter")) }
-            if s.panel != PANEL_FILTER && was == PANEL_FILTER { cmds.focus(ui.key("root")) }
+            if s.want_quit { cmds.quit() }
+            if s.panel != was {
+                if is_text_panel(s.panel) { cmds.focus(ui.key(field_key(s.panel))) }
+                else if is_text_panel(was) { cmds.focus(ui.key("root")) }
+            }
         },
         Msg.Filter { change } => { let _ = s.filter.apply_change(change) },
+        Msg.BotFilter { change } => { let _ = s.bot_filter.apply_change(change) },
+        Msg.ProjectFilter { change } => { let _ = s.proj_filter.apply_change(change) },
         Msg.ToggleDry => s.dry = !s.dry,
         Msg.Preview => run_plan(mut s, false),
         Msg.Apply => run_plan(mut s, true),
@@ -342,5 +436,8 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         Msg.Minimize => s.notice = minimize_window(),
         Msg.Close => cmds.quit(),
         Msg.CopyError => s.notice = copy_text(error_text(s.log)),
+        Msg.CopyOutput => s.notice = copy_text(output_text(s.log)),
+        Msg.CopyLogPath => s.notice = copy_text(s.log_path),
     }
+    log_outcome(s, name)
 }

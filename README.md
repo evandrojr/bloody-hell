@@ -75,7 +75,19 @@ The filter box narrows the provider and model lists while you type (case-insensi
 (`[*]` marks it), Enter toggles a bot or project, picks an agent, provider or model, or presses the
 action under the cursor. Tab reaches the filter box, which keeps taking text. Dry-run is on by default.
 Choosing the kiro provider or agent preselects `kiro/auto`.
-The top bar has Minimize and Close buttons. Close quits (`cmds.quit()`); `ui` has no minimize API, so Minimize works only on X11 with xdotool and otherwise shows a notice (use the title bar).
+The top bar and the action row have Minimize and Close. Close quits (`cmds.quit()`). `ui` has no minimize call, so Minimize
+works by session: X11 uses `xdotool`; GNOME on Wayland binds `<Super>h` for about half a second, presses it through
+`ydotool` (needs `ydotoold` and uinput access), then restores your original `minimize` binding; other sessions show a notice.
+Bots and projects each have their own filter box (substring, case-insensitive) next to the provider/model filter; all three are in the
+Tab/arrow order. "Copy output" (or Ctrl+C when no text box has a selection) copies the whole output box, "Copy error" only
+when it holds an error, "Copy log path" copies the log file path, which is also shown at the bottom.
+
+## Log
+
+Both programs append to `$BLOODY_HELL_LOG`, else `$XDG_STATE_HOME/bloody-hell/gui.log`, else `~/.local/state/bloody-hell/gui.log`
+(`bloody-hell log-path` prints it). Lines are `timestamp LEVEL message`: GUI actions, the plan lines with the `orca` commands and
+their errors, clipboard and minimize problems, CLI `set`/`launch` results and failures. Tokens, `--pairing-code`/`--token` values,
+`orca://pair` codes and `key=`/`secret=`/`password=` pairs are redacted. At 256 KiB the file is copied to `gui.log.1` and restarted.
 When the log holds an error, a "Copy error" button copies the full log text with wl-copy, xclip or xsel (first found on PATH); without any, a short notice says so. With it on, Apply only prints the plan.
 
 ## Tests
