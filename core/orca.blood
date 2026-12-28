@@ -237,3 +237,57 @@ pub fn upsert_pref(mut state: State, pref: Pref) {
         model: merged("", pref.model), effort: merged("", pref.effort),
     })
 }
+
+fn shell_safe(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        || b == '_' || b == '-' || b == '.' || b == '/' || b == ':' || b == ',' || b == '=' || b == '@' || b == '%' || b == '+'
+}
+
+/// `s` quoted for a POSIX shell: bare when it is only safe ASCII, else in single quotes (a `'`
+/// inside becomes `'\''`). Non-ASCII text (accents) is always quoted.
+pub fn shell_quote(s: str) -> str {
+    if s == "" { return "''" }
+    let plain = true
+    for i in 0..s.len() { if !shell_safe(s.byte(i)) { plain = false } }
+    if plain { return s.clone() }
+    "'${s.replace("'", "'\\''")}'"
+}
+
+/// `argv` as one line to paste into a shell.
+pub fn shell_line(argv: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for a in argv { parts.push(shell_quote(a)) }
+    std.text.join(parts, " ")
+}
+
+/// `run_capture` with an explicit environment (`KEY=VALUE`), so a child sees what this process
+/// sees through `std.sys.Env` (including test overlays).
+pub fn run_capture_env(argv: Vec<str>, env: Vec<str>) -> RunResult needs { std.sys.Process } fails { AppError } {
+    let shown = std.text.join(argv, " ")
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.env = .Some(env.clone())
+    try {
+        let o = std.sys.Process.run(cmd)?
+        RunResult { ok: true, exit: exit_text(o.status), stdout: o.stdout.clone(), stderr: o.stderr.clone(), ms: o.elapsed_ms }
+    } catch {
+        std.sys.Nonzero { output } => RunResult { ok: false, exit: exit_text(output.status), stdout: output.stdout.clone(), stderr: output.stderr.clone(), ms: output.elapsed_ms },
+        std.sys.IoError { path, kind } => fail AppError.failed("cli_unavailable", "could not run `$shown`: ${kind} (${path})"),
+    }
+}
+
+/// The JSON a `set ... --json` run printed: its plan, or its error.
+pub enum CliAnswer {
+    Plan { out: PlanOut },
+    Error { error: AppError },
+    Garbled { text: str },
+}
+
+pub fn read_cli_answer(stdout: str) -> CliAnswer {
+    let t = stdout.trim()
+    let p = try { std.json.decode<PlanOut>(t)? }
+    if p is .Ok(out) { return CliAnswer.Plan { out } }
+    let e = try { std.json.decode<ErrorOut>(t)? }
+    if e is .Ok(err) { return CliAnswer.Error { error: err.error } }
+    CliAnswer.Garbled { text: clip(t, 300) }
+}

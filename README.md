@@ -129,56 +129,16 @@ O lançador roda `bin/bloody-hell-gui` se ele existir, senão `blood run` dentro
   painéis de grupos e de saída crescem com a janela; bots, projetos e modelos ocupam o resto. Nomes longos
   demais para a coluna terminam em `...`; a linha abaixo das colunas mostra o texto completo do item sob o
   cursor do teclado. `BLOODY_HELL_WINDOW=LxA` (ex.: `1920x1080`) define o tamanho inicial.
-- Apply real roda um `orca bot set` por vez e redesenha a janela entre eles, com o progresso
-  ("Applying 3 of 15: Nome") no lugar do motivo do Apply. Enquanto roda, Apply, Preview e Reload ficam
-  desativados; a janela continua aceitando teclas e cliques entre um bot e outro. No fim, a saída mostra o
-  relatório completo por bot.
-
-### Atalhos de teclado da GUI
-
-| Tecla | Ação |
-|---|---|
-| ↑ / ↓ | move o cursor `>` na lista com foco; no topo de uma lista, ↑ vai para a caixa de filtro dela |
-| ← / → | painel anterior / próximo |
-| Tab / Shift+Tab | próximo / anterior painel (circular), incluindo as caixas de texto |
-| Enter | marca/desmarca, escolhe ou aciona o item sob o cursor; numa caixa de texto, vai para a lista seguinte |
-| Ctrl+M | maximizar / restaurar |
-| F11 | tela cheia |
-| Ctrl+C | copia a saída (quando nenhuma caixa de texto tem seleção) |
-
-O painel com foco tem `[*]` no título. A linha de ações também é navegável: Dry-run, Preview, Apply, Reload,
-Copy output, Copy log path, Minimize, Close e Skip incompatible.
-
-## CLI para agentes
-
-```text
-bloody-hell [--json] [--fixtures DIR] [--state ARQ] [--groups ARQ] COMANDO
-
-list bots|projects|agents|models|providers [--agent A] [--provider P] [--filter TEXTO]
-set bots     (--bot N[,N].. | --group G.. | --all) [--agent A] [--provider P] [--model M] [--effort E]
-             [--dry-run] [--skip-incompatible] [--no-validate]
-set projects (--project N[,N].. | --group G.. | --all) [mesmas opções]
-launch (--project N | --group G) [--prompt TEXTO] [--dry-run]
-group list [--kind bots|projects]
-group show|create|delete NOME --kind K        (create aceita --member N[,N])
-group rename ANTIGO NOVO --kind K
-group add|remove NOME --kind K --member N[,N]
-log-path
-help
-```
-
-Exemplos:
-
-```sh
-bloody-hell --json list providers
-bloody-hell --json list models --agent kiro --filter auto
-bloody-hell set bots --bot Ana,Bia --provider alibaba --model glm-5.1 --dry-run --json
-bloody-hell set bots --group Time --agent kiro --provider kiro            # kiro/auto
-bloody-hell set bots --all --model deepseek/deepseek-chat --skip-incompatible
-bloody-hell group create Time --kind bots --member Ana,Bia
-bloody-hell launch --project web --prompt 'rode os testes' --dry-run
-```
-
+- Preview e Apply montam **um comando da CLI** (`bh set bots --group 'Todos exceto orca' --agent kiro --provider kiro --json`,
+  e `set projects` para projetos) e o executam uma vez. Grupos totalmente marcados viram `--group`, os demais
+  bots marcados viram `--bot A,B`, tudo marcado vira `--all`; `--skip-incompatible` e `--dry-run` entram quando
+  ligados, e `--state`/`--groups`/`--fixtures` só quando diferem do padrão. O comando aparece no topo da saída,
+  numa linha acima dela e no log; o botão "Copy command" (ou Ctrl+Shift+C) copia só ele, com aspas certas para
+  colar no shell. O programa mostrado é `bh` se existir no `PATH`, senão `bloody-hell` no `PATH`, senão o caminho
+  do binário (`BLOODY_HELL_CLI` força outro). A GUI lê a resposta `--json` e mostra o resultado por bot.
+- Enquanto a CLI roda, Apply, Preview e Reload ficam desativados e o selo mostra "Running ...". A chamada é
+  única e bloqueante: a janela desenha "Running" antes de começar, mas só volta a responder (e a mostrar o
+  resultado por bot) quando a CLI termina; não há mais progresso "n de m".
 - Nomes não diferenciam maiúsculas e casam por nome ou id. Projetos também casam por caminho do checkout.
 - `--group` é repetível e soma-se a `--bot`/`--project`. Membros que não existem mais são ignorados com aviso
   (e continuam no arquivo).
@@ -247,6 +207,7 @@ bloody-hell group delete Equipe --kind bots
 | `XDG_CONFIG_HOME` | base do arquivo de grupos |
 | `XDG_STATE_HOME` | base do log |
 | `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP` | escolhem como minimizar (X11 + xdotool, ou GNOME/Wayland + ydotool) |
+| `BLOODY_HELL_CLI` | CLI que a GUI executa (padrão: `bh` ou `bloody-hell` no `PATH`, ou o binário ao lado) |
 | `BLOODY_HELL_BACKEND` | `wayland` ou `x11`; vazio = X11 no GNOME com Wayland (para ter moldura redimensionável) |
 | `BLOODY_HELL_WINDOW` | tamanho inicial da janela da GUI, `LxA` em pontos |
 | `YDOTOOL_SOCKET` | socket do `ydotoold`, se não estiver num local padrão |

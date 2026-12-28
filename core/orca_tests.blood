@@ -1,0 +1,22 @@
+namespace bloody_hell
+
+test "shell_quote leaves safe words bare and quotes the rest" {
+    assert shell_quote("bots") == "bots"
+    assert shell_quote("--model") == "--model"
+    assert shell_quote("kiro/auto") == "kiro/auto"
+    assert shell_quote("Todos exceto orca") == "'Todos exceto orca'"
+    assert shell_quote("Comparador preços") == "'Comparador preços'"
+    assert shell_quote("it's") == "'it'\\''s'"
+    assert shell_quote("") == "''"
+    assert shell_quote("a$$b") == "'a$$b'"
+    assert shell_line(["bh", "set", "bots", "--group", "Todos exceto orca"]) == "bh set bots --group 'Todos exceto orca'"
+}
+
+test "read_cli_answer decodes plans, errors and garbage" {
+    let p = PlanOut { ok: true, command: "set bots", dry_run: true, failed: 0, skipped: 0, applied: 0, diverged: 0, actions: [], warnings: [] }
+    let a1 = read_cli_answer(std.json.encode(p))
+    assert a1 is .Plan { out } && out.command == "set bots"
+    let a2 = read_cli_answer(std.json.encode(ErrorOut { ok: false, error: AppError.usage("x") }))
+    assert a2 is .Error { error } && error.exit == EXIT_USAGE
+    assert read_cli_answer("boom") is .Garbled { .. }
+}

@@ -141,5 +141,14 @@ printf '%s' '{broken' > "$tmp/groups.json"
 out=$("$bh" $fx --json group list); check "corrupt groups file" 1 $?; has "corrupt not overwritten" '{broken' "$(cat "$tmp/groups.json")"
 has "group log" "INFO cli group create bots Team" "$(cat "$tmp/gui.log")"
 
+# the one-line command the GUI shows and copies: quoting of group names with spaces and accents
+printf '%s' '{"groups":[{"name":"Equipe ação","kind":"bots","members":["Alfa","Gama"]}]}' > "$tmp/groups.json"
+export FAKE_ORCA_STATE="$tmp/fake-orca-state3.json"
+line="$bh --groups $tmp/groups.json --state $tmp/one.json set bots --group 'Equipe ação' --bot Beta --model deepseek/deepseek-chat --skip-incompatible --json"
+: > "$tmp/orca.log"
+out=$(sh -c "$line"); check "copied command runs" 0 $?
+has "copied command applies group and extra bot" '"applied":3' "$out"
+[ "$(wc -l < "$tmp/orca.log")" -eq 3 ] && echo "ok   one CLI call, three orca bot set" || { echo "FAIL expected 3 orca calls"; fail=1; }
+
 [ $fail = 0 ] && echo "all passed"
 exit $fail

@@ -1,0 +1,156 @@
+namespace bloody_hell_gui
+
+fn group(name: str, members: Vec<str>) -> bloody_hell.Group {
+    bloody_hell.Group { name: name.clone(), kind: "bots", members: members.clone() }
+}
+
+test "selection becomes --group for fully ticked groups, --bot for the rest, --all for everything" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.groups = bloody_hell.Groups { groups: [group("Todos exceto orca", ["Alfa", "Beta"]), group("Gone", ["Ghost"]), group("Half", ["Gama", "Delta"])] }
+        g.bots[0] = true
+        g.bots[1] = true
+        g.bots[2] = true
+        let a = bot_selection_args(g)
+        assert a.len() == 4 && a[0] == "--group" && a[1] == "Todos exceto orca" && a[2] == "--bot" && a[3] == "Gama"
+        g.bots[3] = true
+        assert bot_selection_args(g) == ["--all"]
+        set_all(mut g.bots, false)
+        g.bots[2] = true
+        assert bot_selection_args(g) == ["--bot", "Gama"]
+        set_all(mut g.bots, false)
+        assert bot_selection_args(g).len() == 0
+        g.projects[0] = true
+        assert project_selection_args(g) == ["--project", "github:acme/web"]
+    }
+}
+
+test "choice args: kiro/auto is --provider kiro, provider models are split, effort passes" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.agent = 3
+        g.provider = "kiro"
+        g.model = "kiro/auto"
+        assert choice_args(g) == ["--agent", "kiro", "--provider", "kiro"]
+        g.agent = 0
+        g.provider = "alibaba"
+        g.model = "alibaba/glm-5.1"
+        g.effort = "high"
+        assert choice_args(g) == ["--provider", "alibaba", "--model", "glm-5.1", "--effort", "high"]
+        g.provider = ""
+        g.effort = ""
+        assert choice_args(g) == ["--model", "alibaba/glm-5.1"]
+    }
+}
+
+test "the command line is one pasteable line with flags and quoting" {
+    provide { std.sys.Host } {
+        let g = fixture_gui()?
+        g.groups = bloody_hell.Groups { groups: [group("Todos exceto orca", ["Alfa", "Beta"])] }
+        g.bots[0] = true
+        g.bots[1] = true
+        g.agent = 3
+        g.provider = "kiro"
+        g.model = "kiro/auto"
+        g.skip = true
+        let runs = cli_runs(g, true)
+        assert runs.len() == 1
+        let line = command_line("bh", runs)
+        assert line.starts_with("bh set bots --group 'Todos exceto orca' --agent kiro --provider kiro --skip-incompatible --dry-run --fixtures core/fixtures")
+        assert line.ends_with("--json")
+        g.projects[1] = true
+        assert command_line("bh", cli_runs(g, false)).contains("; bh set projects --project git:acme/api")
+        assert pick_cli("", "/home/u/bin/bh", "/x/bloody-hell", "", "").shown == "bh"
+        assert pick_cli("", "", "/x/bloody-hell", "", "").shown == "bloody-hell"
+        assert pick_cli("", "", "", "/opt/bh/bin/bloody-hell", "").exec == "/opt/bh/bin/bloody-hell"
+        assert pick_cli("/c/cli", "/b/bh", "", "", "").exec == "/c/cli"
+    }
+}
+
+test "Apply runs the CLI exactly once and shows the per-bot result from its JSON" {
+    provide { std.sys.Host } {
+        let patch = fake_env("cli-once", "X=1")?
+        provide { std.sys.Env.Overlay(patch) } {
+            std.sys.write_text("/tmp/bh-gui-real/gui-state.json", "")?
+            let g = real_gui()?
+            g.bots[1] = true
+            assert start_or_block(mut g)
+            assert g.job.active && apply_block(g).starts_with("Running REAL: tests/count-cli set bots --bot Alfa,Beta,Gama")
+            assert g.command == "tests/count-cli set bots --bot Alfa,Beta,Gama --model deepseek/deepseek-chat --state /tmp/bh-gui-real/gui-state.json --groups /tmp/bh-gui-groups-test/groups.json --json"
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/cli-once/cli.calls")? == ""
+            assert run_cli_now(mut g) == 1
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/cli-once/cli.calls")?.lines().len() == 1
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/cli-once/orca.log")?.lines().len() == 3
+            let text = std.text.join(g.log, "\n")
+            assert g.log[0] == "$$ ${g.command}"
+            assert text.contains("[applied] bot Alfa") && text.contains("exit 0 in") && text.contains("=> 3 applied, 0 failed")
+            assert g.notice == "MODE REAL: 3 applied, 0 failed"
+            assert !g.job.active && run_cli_now(mut g) == 0
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/cli-once/bh.log")?.contains("gui ran (exit 0")
+        }
+    }
+}
+
+test "the copied command run in a shell gives the same result as the window" {
+    provide { std.sys.Host } {
+        let patch = fake_env("cli-copy", "X=1")?
+        provide { std.sys.Env.Overlay(patch) } {
+            std.sys.write_text("/tmp/bh-gui-real/gui-state.json", "")?
+            let g = real_gui()?
+            g.groups_path = "/tmp/bh-gui-real/cli-copy/groups.json"
+            g.groups = bloody_hell.Groups { groups: [group("Equipe ação", ["Alfa", "Gama"])] }
+            bloody_hell.write_groups(g.groups_path, g.groups)?
+            assert start_or_block(mut g)
+            assert g.command.contains("--group 'Equipe ação'")
+            let _ = run_cli_now(mut g)
+            let window = g.notice.clone()
+            let env: Vec<str> = []
+            for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
+            let r = bloody_hell.run_capture_env(["sh", "-c", g.command.clone()], env)?
+            assert r.exit == "0"
+            let ans = bloody_hell.read_cli_answer(r.stdout)
+            assert ans is .Plan { out } && out.applied == 2 && out.failed == 0
+            assert window == "MODE REAL: 2 applied, 0 failed"
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/cli-copy/cli.calls")?.lines().len() == 2
+        }
+    }
+}
+
+test "CLI refusals and failures come back as messages, not as applied" {
+    provide { std.sys.Host } {
+        let patch = fake_env("cli-fail", "FAKE_ORCA_FAIL=1")?
+        provide { std.sys.Env.Overlay(patch) } {
+            std.sys.write_text("/tmp/bh-gui-real/gui-state.json", "")?
+            let g = real_gui()?
+            g.bots[3] = true
+            run_plan(mut g, true)
+            assert std.text.join(g.log, "\n").contains("`Delta` (agent kiro)") && std.text.join(g.log, "\n").contains("exit 3")
+            let h = real_gui()?
+            run_plan(mut h, true)
+            assert h.notice == "MODE REAL: 0 applied, 2 failed (see the output below)"
+            assert std.text.join(h.log, "\n").contains("[failed] bot Alfa") && !std.text.join(h.log, "\n").contains("[applied]")
+        }
+    }
+}
+
+test "progress_text and Preview queue a dry run" {
+    let j = Job.idle()
+    assert progress_text(j) == ""
+    j.active = true
+    j.line = "bh set bots --all --json"
+    j.dry = false
+    assert progress_text(j).starts_with("Running REAL: bh set bots --all --json")
+    j.dry = true
+    assert progress_text(j).starts_with("Running dry-run:")
+    provide { std.sys.Host } {
+        let patch = fake_env("cli-preview", "X=1")?
+        provide { std.sys.Env.Overlay(patch) } {
+            let g = real_gui()?
+            assert start_preview(mut g)
+            assert g.command.contains("--dry-run")
+            let _ = run_cli_now(mut g)
+            assert g.notice == "DRY-RUN: nothing was changed"
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/cli-preview/orca.log")? == ""
+        }
+    }
+}

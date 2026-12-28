@@ -8,7 +8,7 @@ cli:
 	mkdir -p bin && $(BLOOD) build bloody_hell.main -o bin/bloody-hell
 gui:
 	mkdir -p bin && $(BLOOD) build bloody_hell_gui.main -o bin/bloody-hell-gui
-test:
+test: cli
 	$(BLOOD) test
 e2e: cli
 	tests/cli.sh bin/bloody-hell

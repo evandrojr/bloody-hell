@@ -1,0 +1,5 @@
+#!/bin/sh
+# Wrapper around bin/bloody-hell for the GUI tests: counts its calls in $COUNT_CLI_FILE.
+here=$(cd "$(dirname "$0")" && pwd)
+[ -n "$COUNT_CLI_FILE" ] && echo "$*" >> "$COUNT_CLI_FILE"
+exec "$here/../bin/bloody-hell" "$@"

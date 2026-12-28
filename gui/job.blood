@@ -1,126 +1,275 @@
 namespace bloody_hell_gui
 
-/// Pause between two bots, so the window polls input and redraws between them.
-pub const STEP_GAP_MS: i64 = 100
+/// Delay before a queued CLI run starts, so the window first draws "Running: ..." with Apply
+/// disabled. The run itself is one blocking call: the window cannot redraw until it returns.
+pub const STEP_GAP_MS: i64 = 60
 
-/// One `set bots` or `set projects` plan of a real Apply.
-pub struct Batch {
-    label: str,
-    actions: Vec<bloody_hell.Action>,
-}
-
-/// A real Apply in progress. Blood's scoped tasks must be joined inside the scope that forks them,
-/// and the linear `Channel`/`Shared` handles a worker thread would need cannot live in the
-/// `ui.app.run` state, so the commands run on the UI thread one per message: each `ApplyStep`
-/// runs one `orca bot set`, then the window redraws before the next one is scheduled.
+/// A Preview or Apply waiting for its timer: the CLI argument lists (one per kind, without the
+/// program) and the display line the user can copy.
 pub struct Job {
     active: bool,
-    batches: Vec<Batch>,
-    errors: Vec<str>,
-    st: bloody_hell.State,
-    done: u64,
-    total: u64,
-    current: str,
+    runs: Vec<Vec<str>>,
+    line: str,
+    dry: bool,
     seq: u64,
 }
 
 pub fn Job.idle() -> Job {
-    Job { active: false, batches: [], errors: [], st: bloody_hell.State { prefs: [] }, done: 0, total: 0, current: "", seq: 0 }
+    Job { active: false, runs: [], line: "", dry: true, seq: 0 }
 }
 
-/// Actions that will run (skipped ones never run).
-pub fn runnable(batches: Vec<Batch>) -> u64 {
-    let n: u64 = 0
-    for b in batches { for a in b.actions { if a.status == "planned" { n += 1 } } }
-    n
-}
-
-/// `(batch, action)` of the next action to run, or `None` when all ran.
-pub fn next_pending(batches: Vec<Batch>) -> Option<(u64, u64)> {
-    for bi in 0..batches.len() {
-        for ai in 0..batches[bi].actions.len() {
-            if batches[bi].actions[ai].status == "planned" { return .Some((bi, ai)) }
-        }
-    }
-    .None
-}
-
-/// `Applying 3 of 15: Kirito` while running, `""` otherwise.
+/// Shown next to the disabled Apply while the CLI runs.
 pub fn progress_text(j: Job) -> str {
     if !j.active { return "" }
-    let who = if j.current == "" { "" } else { ": ${j.current}" }
-    "Applying ${j.done + 1} of ${j.total}$who"
+    "Running ${if j.dry { "dry-run" } else { "REAL" }}: ${j.line} (one call; per-bot results appear when it returns)"
 }
 
-/// Validates and plans a real Apply and stores it in `s.job` without running anything. Plans that
-/// are refused (incompatible model, unknown name) are reported in the output and run nothing.
-pub fn start_apply(mut s: Gui) needs { std.sys.Fs, std.sys.Env } {
+/// The program that runs the CLI and the name shown in the copyable command.
+pub struct Cli {
+    exec: str,
+    shown: str,
+}
+
+/// Picks the CLI: `$BLOODY_HELL_CLI`, else `bh` or `bloody-hell` found on `PATH` (shown by that
+/// short name), else `bloody-hell` next to this program or in `$BLOODY_HELL_DIR/bin`. Pure part:
+/// `found` maps each candidate to its resolved path (`""` = not there).
+pub fn pick_cli(explicit: str, bh: str, named: str, sibling: str, in_dir: str) -> Cli {
+    if explicit != "" { return Cli { exec: explicit.clone(), shown: explicit.clone() } }
+    if bh != "" { return Cli { exec: bh.clone(), shown: "bh" } }
+    if named != "" { return Cli { exec: named.clone(), shown: "bloody-hell" } }
+    if sibling != "" { return Cli { exec: sibling.clone(), shown: sibling.clone() } }
+    if in_dir != "" { return Cli { exec: in_dir.clone(), shown: in_dir.clone() } }
+    Cli { exec: "", shown: "bloody-hell" }
+}
+
+fn exists(p: str) -> bool needs { std.sys.Fs } {
+    p != "" && (try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false })
+}
+
+fn on_path_at(name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    for dir in path.split(":") {
+        if dir == "" { continue }
+        let p = std.path.join(dir, name)
+        if exists(p) { return p }
+    }
+    ""
+}
+
+pub fn find_cli() -> Cli needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    // No own path (e.g. some sandboxes): just skip the "next to this program" candidate.
+    let me = try { std.sys.Process.self_path()? } catch { std.sys.IoError { .. } => "-" }
+    let sib = if me == "-" { "" } else { std.path.join(std.path.parent(me) ?? ".", "bloody-hell") }
+    let dir = std.sys.Env.var_non_empty("BLOODY_HELL_DIR") ?? ""
+    let in_dir = if dir == "" { "" } else { std.path.join(dir, "bin/bloody-hell") }
+    pick_cli(
+        std.sys.Env.var_non_empty("BLOODY_HELL_CLI") ?? "",
+        on_path_at("bh"),
+        on_path_at("bloody-hell"),
+        if exists(sib) { sib } else { "" },
+        if exists(in_dir) { in_dir } else { "" },
+    )
+}
+
+fn has_text(v: Vec<str>, t: str) -> bool {
+    for x in v { if x == t { return true } }
+    false
+}
+
+/// The `--bot` / `--group` / `--all` part for the ticked bots: every bot ticked is `--all`;
+/// otherwise each group whose existing members are all ticked and that adds someone new becomes
+/// `--group NAME`, and the ticked bots no group covers go in one `--bot A,B` (by id when a name has
+/// a comma).
+pub fn bot_selection_args(s: Gui) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = count_on(s.bots)
+    if n == 0 { return out }
+    if n == s.cat.bots.len() { out.push("--all"); return out }
+    let covered: Vec<bool> = flags(s.cat.bots.len())
+    for g in s.groups.groups {
+        if g.kind != "bots" { continue }
+        let r = bloody_hell.resolve_members(s.cat, "bots", g.members)
+        if r.indices.len() == 0 { continue }
+        let all_on = true
+        let adds = false
+        for i in r.indices {
+            if !s.bots[i] { all_on = false }
+            if !covered[i] { adds = true }
+        }
+        if !all_on || !adds { continue }
+        out.push("--group")
+        out.push(g.name.clone())
+        for i in r.indices { covered[i] = true }
+    }
+    let rest: Vec<str> = []
+    for i in 0..s.cat.bots.len() {
+        if s.bots[i] && !covered[i] {
+            let b = s.cat.bots[i]
+            rest.push(if b.name.contains(",") { b.id.clone() } else { b.name.clone() })
+        }
+    }
+    if rest.len() > 0 { out.push("--bot"); out.push(std.text.join(rest, ",")) }
+    out
+}
+
+/// Same for projects (`--project` takes project ids).
+pub fn project_selection_args(s: Gui) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = count_on(s.projects)
+    if n == 0 { return out }
+    if n == s.cat.projects.len() { out.push("--all"); return out }
+    let covered: Vec<bool> = flags(s.cat.projects.len())
+    for g in s.groups.groups {
+        if g.kind != "projects" { continue }
+        let r = bloody_hell.resolve_members(s.cat, "projects", g.members)
+        if r.indices.len() == 0 { continue }
+        let all_on = true
+        let adds = false
+        for i in r.indices {
+            if !s.projects[i] { all_on = false }
+            if !covered[i] { adds = true }
+        }
+        if !all_on || !adds { continue }
+        out.push("--group")
+        out.push(g.name.clone())
+        for i in r.indices { covered[i] = true }
+    }
+    let rest: Vec<str> = []
+    for i in 0..s.cat.projects.len() { if s.projects[i] && !covered[i] { rest.push(s.cat.projects[i].id.clone()) } }
+    if rest.len() > 0 { out.push("--project"); out.push(std.text.join(rest, ",")) }
+    out
+}
+
+/// What was chosen: `--agent`, `--provider`/`--model`, `--effort`. `kiro/auto` with the kiro
+/// provider is just `--provider kiro`; a model under the chosen provider is `--provider P --model M`.
+pub fn choice_args(s: Gui) -> Vec<str> {
+    let out: Vec<str> = []
+    let agent = agent_id(s)
+    if agent != "" { out.push("--agent"); out.push(agent.clone()) }
+    if s.model != "" {
+        if s.provider == "kiro" && s.model == bloody_hell.KIRO_AUTO {
+            out.push("--provider"); out.push("kiro")
+        } else if s.provider != "" && s.model.starts_with("${s.provider}/") {
+            out.push("--provider"); out.push(s.provider.clone())
+            out.push("--model"); out.push(s.model[s.provider.len() + 1..s.model.len()].clone())
+        } else {
+            out.push("--model"); out.push(s.model.clone())
+        }
+    } else if s.provider != "" {
+        out.push("--provider"); out.push(s.provider.clone())
+    }
+    if s.effort != "" { out.push("--effort"); out.push(s.effort.clone()) }
+    out
+}
+
+/// Options that differ from the CLI defaults (other state/groups file, fixtures), so the copied
+/// command does exactly what the window would.
+fn context_args(s: Gui) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    match s.source {
+        bloody_hell.Source.Fixture { dir } => { out.push("--fixtures"); out.push(dir.clone()) },
+        bloody_hell.Source.Live => {},
+    }
+    if s.state_path != bloody_hell.default_state_path() { out.push("--state"); out.push(s.state_path.clone()) }
+    if s.groups_path != bloody_hell.groups_path() { out.push("--groups"); out.push(s.groups_path.clone()) }
+    out
+}
+
+/// One `set bots|projects` argument list per kind that has something ticked.
+pub fn cli_runs(s: Gui, dry: bool) -> Vec<Vec<str>> needs { std.sys.Env } {
+    let out: Vec<Vec<str>> = []
+    for kind in ["bots", "projects"] {
+        let sel = if kind == "bots" { bot_selection_args(s) } else { project_selection_args(s) }
+        if sel.len() == 0 { continue }
+        let a: Vec<str> = ["set", kind.clone()]
+        for x in sel { a.push(x.clone()) }
+        for x in choice_args(s) { a.push(x.clone()) }
+        if s.skip { a.push("--skip-incompatible") }
+        if dry { a.push("--dry-run") }
+        for x in context_args(s) { a.push(x.clone()) }
+        a.push("--json")
+        out.push(a)
+    }
+    out
+}
+
+/// The line to paste into a terminal: each run as `shown args...`, joined with `; `.
+pub fn command_line(shown: str, runs: Vec<Vec<str>>) -> str {
+    let parts: Vec<str> = []
+    for r in runs {
+        let argv: Vec<str> = [shown.clone()]
+        for x in r { argv.push(x.clone()) }
+        parts.push(bloody_hell.shell_line(argv))
+    }
+    std.text.join(parts, "; ")
+}
+
+/// Prepares a Preview (`dry`) or Apply: builds the command, shows it, and queues the run. Returns
+/// false when nothing is queued (blocked, or no CLI found).
+pub fn start_cli(mut s: Gui, dry: bool) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     s.log.clear()
     s.notice = ""
-    let reqs = build_requests(s)
-    if reqs.len() == 0 { s.log.push("select at least one bot or project"); return }
-    if is_fixture_source(s.source) { s.log.push("fixtures are read-only: switch on dry-run"); return }
-    let j = Job.idle()
-    j.st = try { bloody_hell.read_state(s.state_path)? } catch { bloody_hell.AppError { .. } => bloody_hell.State { prefs: [] } }
-    for r in reqs {
-        let label = if r.kind == "bot" { "set bots" } else { "set projects" }
-        let planned = try { bloody_hell.build_plan_with(s.cat, r, s.skip)? } catch { e => { j.errors.push("error: ${e.message}"); [] } }
-        if planned.len() > 0 { j.batches.push(Batch { label, actions: planned }) }
-    }
-    j.total = runnable(j.batches)
-    j.active = true
-    s.job = j
-    s.notice = progress_text(s.job)
-}
-
-/// Runs the next action of the job (one `orca` call, to completion) and returns true while more
-/// remain. When none remain it finishes the job.
-pub fn step_apply(mut s: Gui) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    if !s.job.active { return false }
-    let .Some(at) = next_pending(s.job.batches) else {
-        finish_apply(mut s)
+    let runs = cli_runs(s, dry || is_fixture_source(s.source))
+    if runs.len() == 0 { s.log.push("select at least one bot or project"); return false }
+    let cli = find_cli()
+    let line = command_line(cli.shown, runs)
+    s.command = line.clone()
+    s.log.push("$$ $line")
+    if cli.exec == "" {
+        s.log.push("error: the bloody-hell CLI was not found (build it with `make cli`, link it as ~/bin/bh, or set BLOODY_HELL_CLI)")
         return false
     }
-    let one: Vec<bloody_hell.Action> = [s.job.batches[at.0].actions[at.1].clone()]
-    s.job.current = one[0].name.clone()
-    let _ = bloody_hell.apply_plan(mut one, mut s.job.st)
-    s.job.batches[at.0].actions[at.1] = one[0].clone()
-    s.job.done += 1
-    // Show the result of each bot as soon as it is known.
-    let a = one[0]
-    s.log.push("  [${a.status}] ${a.kind} ${a.name}${if a.exit != "" && a.exit != "-" { " exit ${a.exit} in ${a.ms} ms" } else { "" }}${if a.message != "" { ": ${a.message}" } else { "" }}")
-    if next_pending(s.job.batches).is_none() {
-        finish_apply(mut s)
-        return false
-    }
-    s.job.current = ""
+    s.job = Job { active: true, runs, line, dry: dry || is_fixture_source(s.source), seq: s.job.seq }
+    s.cli = cli.exec.clone()
     s.notice = progress_text(s.job)
     true
 }
 
-/// Saves the state, logs each batch, rewrites the output with the full report, reloads the bot
-/// list and checks each applied bot's agent there.
-pub fn finish_apply(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+/// Runs the queued command(s) (one CLI call per kind) and turns their `--json` answers into the
+/// output, the notice and the reloaded lists. Returns how many CLI calls it made.
+pub fn run_cli_now(mut s: Gui) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !s.job.active { return 0 }
     let j = s.job.clone()
-    s.job = Job.idle()
+    s.job = Job { active: false, runs: [], line: "", dry: true, seq: j.seq }
+    let env: Vec<str> = []
+    for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
     let applied: u64 = 0
     let failed: u64 = 0
     let skipped: u64 = 0
+    let calls: u64 = 0
     let expect: Vec<(str, str)> = []
     s.log.clear()
-    for e in j.errors { s.log.push(e.clone()); failed += 1 }
-    if j.done > 0 {
-        let saved = try { bloody_hell.write_state(s.state_path, j.st)?; "" } catch { e => e.message.clone() }
-        if saved != "" { s.log.push("error: $saved") }
+    s.log.push("$$ ${j.line}")
+    for args in j.runs {
+        let argv: Vec<str> = [s.cli.clone()]
+        for x in args { argv.push(x.clone()) }
+        calls += 1
+        let r = try { bloody_hell.run_capture_env(argv, env)? } catch {
+            e => bloody_hell.RunResult { ok: false, exit: "not run", stdout: "", stderr: e.message.clone(), ms: 0 }
+        }
+        bloody_hell.log_line(if r.exit == "0" { "INFO" } else { "ERROR" }, "gui ran (exit ${r.exit}, ${r.ms} ms): ${j.line}")
+        match bloody_hell.read_cli_answer(r.stdout) {
+            bloody_hell.CliAnswer.Plan { out } => {
+                applied += out.applied
+                failed += out.failed
+                skipped += out.skipped
+                for a in out.actions { if a.kind == "bot" && (a.status == "applied" || a.status == "unverified") { expect.push((a.name.clone(), a.agent.clone())) } }
+                for line in bloody_hell.text_plan(out).lines() { s.log.push(line.clone()) }
+            },
+            bloody_hell.CliAnswer.Error { error } => {
+                failed += 1
+                s.log.push("error: ${error.message} (exit ${error.exit}, ${error.code})")
+            },
+            bloody_hell.CliAnswer.Garbled { text } => {
+                failed += 1
+                let why = if r.stderr.trim() != "" { bloody_hell.clip(r.stderr.trim(), 300) } else { text }
+                s.log.push("error: the CLI exited ${r.exit} without a JSON answer: $why")
+            },
+        }
     }
-    for b in j.batches {
-        let out = bloody_hell.summarize(b.label, s.cat.warnings, b.actions, false)
-        bloody_hell.log_actions("gui", out)
-        applied += out.applied
-        failed += out.failed
-        skipped += out.skipped
-        for act in out.actions { if act.kind == "bot" && (act.status == "applied" || act.status == "unverified") { expect.push((act.name.clone(), act.agent.clone())) } }
-        for line in bloody_hell.text_plan(out).lines() { s.log.push(line.clone()) }
+    if j.dry {
+        s.notice = "DRY-RUN: nothing was changed"
+        return calls
     }
     reload(mut s)
     for e in expect {
@@ -132,4 +281,5 @@ pub fn finish_apply(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env
         }
     }
     s.notice = "MODE REAL: $applied applied, $failed failed${if skipped > 0 { ", $skipped skipped" } else { "" }}${if failed > 0 { " (see the output below)" } else { "" }}"
+    calls
 }

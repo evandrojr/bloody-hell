@@ -9,7 +9,7 @@ fn fixture_gui() -> Gui needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails
         log_path: "/tmp/bh-test.log",
         groups: bloody_hell.Groups.empty(), groups_path: "/tmp/bh-gui-groups-test/groups.json", groups_error: "",
         group_name: ui.TextField {}, gsel_bots: "", gsel_proj: "", gkind: "bots", glog: "",
-        dry: true, skip: false, compat: "", effort: "", log: [], job: Job.idle(), panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false, want_step: false,
+        dry: true, skip: false, compat: "", effort: "", log: [], job: Job.idle(), command: "", cli: "", panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false, want_step: false,
     }
 }
 
@@ -46,8 +46,8 @@ test "preview logs the plan and changes nothing" {
         g.bots[0] = true
         g.model = "alibaba/glm-5.1"
         run_plan(mut g, true)
-        assert g.log.len() > 1
-        assert g.log[0].contains("DRY-RUN")
+        assert g.log.len() > 2
+        assert g.log[0].starts_with("$$ ") && g.log[1].contains("DRY-RUN")
         assert !std.sys.Fs.exists("/nonexistent/bh-state.json")?
     }
 }
@@ -59,7 +59,8 @@ test "fixtures refuse a real apply" {
         g.model = "alibaba/glm-5.1"
         g.dry = false
         run_plan(mut g, true)
-        assert g.log[0].contains("read-only")
+        assert g.log[0].contains("--fixtures core/fixtures") && g.log[0].contains("--dry-run")
+        assert g.log[1].contains("DRY-RUN") && g.notice == "DRY-RUN: nothing was changed"
     }
 }
 
@@ -441,7 +442,11 @@ fn fake_env(tag: str, extra: str) -> std.sys.EnvPatch needs { std.sys.Fs } fails
     std.sys.write_text("$dir/st.json", "")?
     std.sys.write_text("$dir/orca.log", "")?
     std.sys.write_text("$dir/bh.log", "")?
+    std.sys.write_text("$dir/cli.calls", "")?
     std.sys.EnvPatch.new()
+        .set("BLOODY_HELL_CLI", "tests/count-cli")?
+        .set("COUNT_CLI_FILE", "$dir/cli.calls")?
+        .set("KIRO_CLI_COMMAND", "tests/fake-kiro")?
         .set("BLOODY_HELL_ORCA", "env $extra FAKE_ORCA_STATE=$dir/st.json FAKE_ORCA_LOG=$dir/orca.log tests/fake-orca")?
         .set("BLOODY_HELL_LOG", "$dir/bh.log")?
 }
@@ -472,7 +477,7 @@ test "a real apply runs each command, waits, reads the result and logs exit code
             assert g.notice == "MODE REAL: 2 applied, 0 failed"
             assert std.sys.Fs.read_text("/tmp/bh-gui-real/ok/orca.log")?.lines().len() == 2
             let file = std.sys.Fs.read_text("/tmp/bh-gui-real/ok/bh.log")?
-            assert file.contains("INFO gui set bots bot Alfa applied exit=0 ms=")
+            assert file.contains("INFO cli set bots bot Alfa applied exit=0 ms=")
             assert file.contains("verify=\"agent `opencode2` model `deepseek/deepseek-chat` confirmed\"")
             assert file.contains("summary: 2 applied, 0 failed")
         }
@@ -491,7 +496,7 @@ test "a failing orca is shown as failed with its reason and exit code, never as 
             assert text.contains("[failed] bot Alfa") && text.contains("exit 1 in") && text.contains("boom")
             assert text.contains("=> 0 applied, 2 failed")
             assert g.notice.starts_with("MODE REAL: 0 applied, 2 failed")
-            assert std.sys.Fs.read_text("/tmp/bh-gui-real/fail/bh.log")?.contains("ERROR gui set bots bot Alfa failed exit=1")
+            assert std.sys.Fs.read_text("/tmp/bh-gui-real/fail/bh.log")?.contains("ERROR cli set bots bot Alfa failed exit=1")
         }
     }
 }

@@ -25,6 +25,7 @@ pub enum Msg {
     ProjectFilter { change: ui.FieldChange },
     CopyOutput,
     CopyLogPath,
+    CopyCommand,
     ApplyStep { seq: u64 },
     ToggleSkip,
     GroupName { change: ui.FieldChange },
@@ -63,6 +64,8 @@ pub struct Gui {
     effort: str,
     log: Vec<str>,
     job: Job,
+    command: str,
+    cli: str,
     panel: u64,
     cursors: Vec<u64>,
     notice: str,
@@ -135,57 +138,11 @@ fn build_requests(s: Gui) -> Vec<bloody_hell.Request> {
     out
 }
 
-/// Builds (and, unless dry-run is on and `apply` is false, runs) the plan, logging the result.
+/// Preview (`apply` false, or dry-run on) or Apply right away: builds the one bloody-hell CLI
+/// command, runs it once and shows its `--json` answer. The window uses `start_cli` plus a timer
+/// instead, so it can draw "Running: ..." first.
 fn run_plan(mut s: Gui, apply: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    s.log.clear()
-    s.notice = ""
-    let reqs = build_requests(s)
-    if reqs.len() == 0 { s.log.push("select at least one bot or project"); return }
-    let dry = s.dry || !apply
-    if !dry {
-        // Same steps as the window takes, run back to back.
-        start_apply(mut s)
-        loop { if !step_apply(mut s) { break } }
-        return
-    }
-    let read_only = match s.source { bloody_hell.Source.Fixture { .. } => true, bloody_hell.Source.Live => false }
-    if read_only && !dry { s.log.push("fixtures are read-only: switch on dry-run"); return }
-    let st = try { bloody_hell.read_state(s.state_path)? } catch { bloody_hell.AppError { .. } => bloody_hell.State { prefs: [] } }
-    let applied: u64 = 0
-    let failed: u64 = 0
-    let skipped: u64 = 0
-    let expect: Vec<(str, str)> = []
-    for r in reqs {
-        let label = if r.kind == "bot" { "set bots" } else { "set projects" }
-        let outcome = try {
-            let actions = bloody_hell.build_plan_with(s.cat, r, s.skip)?
-            let out = bloody_hell.execute_plan(label, s.cat.warnings, mut actions, mut st, s.state_path, dry)?
-            if !dry { bloody_hell.log_actions("gui", out) }
-            applied += out.applied
-            failed += out.failed
-            skipped += out.skipped
-            for act in out.actions { if act.kind == "bot" && (act.status == "applied" || act.status == "unverified") { expect.push((act.name.clone(), act.agent.clone())) } }
-            bloody_hell.text_plan(out)
-        } catch {
-            e => { failed += 1; "error: ${e.message}\n" }
-        }
-        for line in outcome.lines() { s.log.push(line.clone()) }
-    }
-    if !dry {
-        reload(mut s)
-        // Read the bots back from `orca bot list` and flag any that do not show the agent that was set.
-        for e in expect {
-            for b in s.cat.bots {
-                if b.name == e.0 && b.agent != e.1 {
-                    s.log.push("DIVERGED after reload: bot `${e.0}` shows agent `${b.agent}` in `orca bot list`, expected `${e.1}`")
-                    failed += 1
-                }
-            }
-        }
-        s.notice = "MODE REAL: $applied applied, $failed failed${if skipped > 0 { ", $skipped skipped" } else { "" }}${if failed > 0 { " (see the output below)" } else { "" }}"
-    } else {
-        s.notice = "DRY-RUN: nothing was changed"
-    }
+    if start_cli(mut s, s.dry || !apply) { let _ = run_cli_now(mut s) }
 }
 
 fn reload(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
@@ -209,7 +166,7 @@ fn panel_lens(s: Gui) -> Vec<u64> {
 
 /// Rows of the action panel: Dry-run, Preview, Apply, Reload, Copy output, Copy log path, Minimize, Close, Skip incompatible.
 pub const GROUP_ACTION_ROWS: u64 = 6
-pub const ACTION_ROWS: u64 = 9
+pub const ACTION_ROWS: u64 = 10
 
 /// The `ui` id of the text box of a text panel: its key under the containers that hold it in `draw`.
 fn field_id(p: u64) -> ui.Id {
@@ -235,6 +192,8 @@ fn bind_nav(mut v: ui.View<Msg>) {
     // Ctrl+C copies the command output unless a text box has a selection (it then copies that).
     v.key(ui.KeyIn.Char { ch: 99 }, ui.Mods { cmd: true }, Msg.CopyOutput)
     v.key(ui.KeyIn.F { n: 11 }, ui.Mods {}, Msg.Fullscreen)
+    v.key(ui.KeyIn.Char { ch: 67 }, ui.Mods { cmd: true, shift: true }, Msg.CopyCommand)
+    v.key(ui.KeyIn.Char { ch: 99 }, ui.Mods { cmd: true, shift: true }, Msg.CopyCommand)
     v.key(ui.KeyIn.Char { ch: 109 }, ui.Mods { cmd: true }, Msg.Maximize)
 }
 
@@ -362,12 +321,14 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
             ui.kit.button(mut v, "preview", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 1, "Preview plan"), ui.kit.ButtonStyle { disabled: s.job.active }, theme, Msg.Preview)
             ui.kit.button(mut v, "apply", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 2, apply_label(s.dry, is_fixture_source(s.source))), ui.kit.ButtonStyle { kind: .Primary, disabled: apply_block(s) != "" }, theme, Msg.Apply)
             ui.kit.button(mut v, "reload", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 3, "Reload"), ui.kit.ButtonStyle { kind: .Ghost, disabled: s.job.active }, theme, Msg.Reload)
+            ui.kit.button(mut v, "copy-cmd", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 9, "Copy command"), ui.kit.ButtonStyle { disabled: s.command == "" }, theme, Msg.CopyCommand)
             ui.kit.button(mut v, "copy-out", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 4, "Copy output"), ui.kit.ButtonStyle {}, theme, Msg.CopyOutput)
             ui.kit.button(mut v, "copy-log", mark_row(fp, PANEL_ACTIONS, cur(s, PANEL_ACTIONS), 5, "Copy log path"), ui.kit.ButtonStyle { kind: .Ghost }, theme, Msg.CopyLogPath)
         }
         if apply_block(s) != "" {
             ui.kit.badge(mut v, "apply-why", if s.job.active { progress_text(s.job) } else { "Apply disabled: ${apply_block(s)}" }, if s.job.active { ui.kit.BadgeTone.Accent } else { ui.kit.BadgeTone.Warn }, theme)
         }
+        if s.command != "" { v.label("Command (Ctrl+Shift+C copies it): ${s.command}") }
         if s.compat != "" { v.label(s.compat.clone()) }
         let err = error_text(s.log)
         if err != "" || s.notice != "" {
@@ -408,7 +369,7 @@ pub fn main() -> u8 {
             log_path: bloody_hell.log_path(),
             groups: groups, groups_path: gpath, groups_error: gerr, group_name: ui.TextField {},
             gsel_bots: "", gsel_proj: "", gkind: "bots", glog: "",
-            dry: dir != "", skip: false, compat: "", effort: "", log: [], job: Job.idle(), panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false, want_step: false,
+            dry: dir != "", skip: false, compat: "", effort: "", log: [], job: Job.idle(), command: "", cli: "", panel: PANEL_BOTS, cursors: new_cursors(), notice: "", want_quit: false, want_step: false,
         }
         provide { ui.WindowHost } {
             let size = window_size(std.sys.Env.var("BLOODY_HELL_WINDOW") ?? "")
@@ -462,26 +423,34 @@ pub fn handle_nav(mut s: Gui, key: NavKey) -> NavOutcome {
 /// Enter on the row under the cursor of the focused panel.
 /// Apply, unless `apply_block` says there is nothing to apply or nobody to apply it to: then
 /// nothing runs and the reason is shown.
-/// Starts a real Apply in the window: plans it now and runs one bot per `ApplyStep` message so the
-/// window redraws between bots. Dry-run runs at once (no commands). Returns true when steps must
-/// be scheduled.
-pub fn start_or_block(mut s: Gui) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+/// Queues Apply (or Preview when `preview`), unless Apply is blocked. Returns true when the run
+/// timer must be armed.
+pub fn start_or_block(mut s: Gui) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let why = apply_block(s)
     if why != "" { s.notice = "Apply disabled: $why"; return false }
-    if s.dry || is_fixture_source(s.source) { run_plan(mut s, true); return false }
-    start_apply(mut s)
-    s.job.active
+    start_cli(mut s, s.dry)
 }
 
-/// Arms the timer for the next bot. Every timer carries the job's sequence number, so a timer the
-/// runner drops can be replaced (see `on`) without two steps running for one timer.
+pub fn start_preview(mut s: Gui) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if s.job.active { return false }
+    start_cli(mut s, true)
+}
+
+/// Arms the timer that runs the queued CLI call. Every timer carries the job's sequence number, so
+/// a timer the runner drops can be replaced (see `on`) without the CLI running twice.
 fn schedule_step(mut s: Gui, mut cmds: ui.Cmds<Msg>) {
     s.job.seq += 1
     cmds.after(std.time.millis(STEP_GAP_MS), Msg.ApplyStep { seq: s.job.seq })
 }
 
-fn start_apply_async(mut s: Gui, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+fn start_apply_async(mut s: Gui, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     if start_or_block(mut s) { schedule_step(mut s, mut cmds) }
+}
+
+/// Copies the last command shown (the one Preview or Apply ran) for pasting in a terminal.
+pub fn copy_command(s: Gui) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if s.command == "" { return "no command yet: press Preview or Apply first" }
+    copy_text(s.command)
 }
 
 pub fn try_apply(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -493,7 +462,7 @@ pub fn try_apply(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, s
     run_plan(mut s, true)
 }
 
-pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let c = cur(s, s.panel)
     let vb = visible_bots(s)
     let vp = visible_projects(s)
@@ -507,14 +476,15 @@ pub fn activate(mut s: Gui) needs { std.sys.Process, std.sys.Fs, std.sys.Env, st
     else if s.panel == PANEL_MODELS { pick_model(mut s, c) }
     else if s.panel == PANEL_ACTIONS {
         if c == 0 { s.dry = !s.dry }
-        else if c == 1 { run_plan(mut s, false) }
+        else if c == 1 { s.want_step = start_preview(mut s) }
         else if c == 2 { s.want_step = start_or_block(mut s) }
         else if c == 3 { reload(mut s) }
         else if c == 4 { s.notice = copy_text(output_text(s.log)) }
         else if c == 5 { s.notice = copy_text(s.log_path) }
         else if c == 6 { s.notice = minimize_window() }
         else if c == 7 { s.want_quit = true }
-        else { s.skip = !s.skip }
+        else if c == 8 { s.skip = !s.skip }
+        else { s.notice = copy_command(s) }
     }
 }
 
@@ -545,6 +515,7 @@ fn msg_name(msg: Msg) -> str {
         Msg.CopyError => "copy error",
         Msg.CopyOutput => "copy output",
         Msg.CopyLogPath => "copy log path",
+        Msg.CopyCommand => "copy command",
         Msg.ToggleSkip => "toggle skip incompatible",
         Msg.ApplyStep { .. } => "",
         Msg.GroupName { .. } => "",
@@ -598,11 +569,11 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         Msg.BotFilter { change } => { let _ = s.bot_filter.apply_change(change) },
         Msg.ProjectFilter { change } => { let _ = s.proj_filter.apply_change(change) },
         Msg.ToggleDry => s.dry = !s.dry,
-        Msg.Preview => { if !s.job.active { run_plan(mut s, false) } },
+        Msg.Preview => { if start_preview(mut s) { schedule_step(mut s, mut cmds) } },
         Msg.Apply => start_apply_async(mut s, mut cmds),
         Msg.ApplyStep { seq } => {
             // Only the newest timer counts; older ones (re-armed below) are ignored.
-            if seq == s.job.seq && step_apply(mut s) { schedule_step(mut s, mut cmds) }
+            if seq == s.job.seq && s.job.active { let _ = run_cli_now(mut s) }
         },
         Msg.Reload => { if !s.job.active { reload(mut s) } },
         Msg.Minimize => s.notice = minimize_window(),
@@ -612,6 +583,7 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         Msg.CopyError => s.notice = copy_text(error_text(s.log)),
         Msg.CopyOutput => s.notice = copy_text(output_text(s.log)),
         Msg.CopyLogPath => s.notice = copy_text(s.log_path),
+        Msg.CopyCommand => s.notice = copy_command(s),
         Msg.ToggleSkip => s.skip = !s.skip,
         Msg.GroupName { change } => { let _ = s.group_name.apply_change(change) },
         Msg.BotGroup { i } => toggle_group(mut s, "bots", i),
