@@ -1,149 +1,237 @@
 # bloody-hell
 
-Batch-select the agent, provider and model of many Orca bots and projects at once.
-Written in [Blood](https://github.com/anomalyco/blood) 0.0.25.
+**English summary.** bloody-hell picks the agent, provider and model of many
+Orca bots and projects at once. It ships a native GUI (Blood `ui`, wgpu/Vulkan) and a
+CLI for agents (`--json`, `--dry-run`, stable exit codes). It is written in
+[Blood](https://github.com/anomalyco/blood), a pre-alpha language. Linux first. MIT licensed.
 
-- `bloody-hell`: CLI for agents and scripts (`--json`, stable exit codes, `--dry-run`).
-- `bloody-hell-gui`: native window built with Blood's `ui` package (wgpu renderer). Tick bots and
-  projects, pick agent, provider and model, then Preview or Apply.
+---
 
-## How Orca stores this
+bloody-hell é uma ferramenta para escolher **agente, provedor e modelo** de vários bots e projetos do Orca
+de uma vez (seleção em lote). Tem duas interfaces:
 
-- **Bots**: `orca bot set --bot NAME [--agent A] [--model ID] [--effort E]` is the only writer.
-  Orca keeps the result in its profile database; the CLI cannot read a bot's saved model back, so
-  bloody-hell remembers what it set in its own state file and shows that.
-- **Projects**: Orca has no per-project model setting. A project's choice is stored in bloody-hell's
-  state file and used by `launch`, which runs `orca agent launch --agent A --model M --worktree path:<checkout>`.
-- **kiro models**: Orca cannot list them (`orca agent models --agent kiro` is unsupported), so they come from
-  `kiro-cli chat --list-models --format json` (`KIRO_CLI_COMMAND` overrides the program). They appear as
-  provider `kiro`, ids `kiro/<model_id>`; the `kiro/` prefix is dropped when calling orca.
-- **kiro auto**: `kiro/auto` is always listed (added by bloody-hell if kiro-cli cannot be asked) and
-  `--provider kiro` without `--model` means `kiro/auto`. `orca bot set` receives the bare id `auto`;
-  Orca lists kiro as a valid bot agent and validates the model on the bot's host. `orca agent launch`
-  refuses `--model` for kiro, so `launch` omits it and kiro runs the model from its own config.
-- **Orca command**: `BLOODY_HELL_ORCA`, else `ORCA_CLI_COMMAND` (may include arguments, split on spaces), else `orca`.
-- **Providers**: a model id is `provider/model` (`alibaba/glm-5.1`). `orca agent models` lists ids for
-  agents that support it (today `opencode`, `omp`). Bots on `opencode2` or `hermes` are validated against
-  the `opencode` catalog and Orca's host does the final check.
+- `bloody-hell-gui`: janela nativa feita com a lib `ui` do Blood. Você marca bots e projetos (ou grupos
+  deles), escolhe agente/provedor/modelo e aplica.
+- `bloody-hell`: CLI para agentes e scripts, com saída `--json`, `--dry-run` e códigos de saída estáveis.
 
-## Install
+Por baixo, tudo vira chamadas ao `orca` (`orca bot set`, `orca agent launch`, `orca bot list` etc.).
 
-Needs Blood 0.0.25 and Clang 16+ (GUI: Clang 19+, a Vulkan driver, wgpu-native v29 headers and
-`libwgpu_native.so` on the default search paths, plus Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig dev libs).
+## Como o Orca guarda essas escolhas
+
+- **Bots:** `orca bot set --bot NOME [--agent A] [--model ID] [--effort E]` é o único jeito de mudar. O
+  `orca bot list` mostra o agente, mas não o modelo; o modelo só é confirmado pela resposta JSON do próprio
+  `bot set`. O bloody-hell guarda o que aplicou num arquivo de estado local para mostrar na lista.
+- **Projetos:** o Orca não tem modelo por projeto. A escolha fica no estado do bloody-hell e é usada por
+  `launch`, que roda `orca agent launch --agent A --model M --worktree path:<checkout>`.
+- **Provedor:** é o prefixo do id do modelo (`alibaba/glm-5.1` → `alibaba`). A lista vem de
+  `orca agent models`.
+- **kiro:** o Orca não lista modelos do kiro; eles vêm de `kiro-cli chat --list-models --format json` e
+  aparecem como `kiro/<id>`. `kiro/auto` sempre aparece e é pré-selecionado ao escolher o provedor ou o
+  agente kiro. O prefixo `kiro/` é removido ao chamar o `orca`. `orca agent launch` não aceita `--model` para
+  o kiro, então `launch` omite o modelo nesse caso.
+
+## Requisitos
+
+- Linux x86-64 (glibc 2.27+); só foi testado no Ubuntu com GNOME.
+- [Blood](https://github.com/anomalyco/blood) 0.0.25 (`blood --version`).
+- Clang 16+ para a CLI; **Clang 19+** para a GUI (testado com Clang 21).
+- GUI: driver Vulkan, [wgpu-native v29](https://github.com/gfx-rs/wgpu-native/releases) e as bibliotecas de
+  desenvolvimento de Wayland, XCB, xkbcommon, FreeType, HarfBuzz e Fontconfig.
+- `orca` (CLI do Orca) no `PATH`, ou indicado por variável de ambiente.
+- Opcionais:
+  - `wl-copy`, `xclip` ou `xsel`: botões de copiar.
+  - `ydotool` com `ydotoold` rodando e `gsettings`: botão Minimizar no GNOME/Wayland (no X11 usa `xdotool`).
+  - `kiro-cli`: lista de modelos do kiro.
+  - `python3`: só para o orca falso dos testes e2e.
+
+## Instalação
 
 ```sh
-sh tools/install-blood.sh   # optional: downloads the official installer, then runs it
-make                        # bin/bloody-hell and bin/bloody-hell-gui
-make install                # copies both to ~/.local/bin
+# 1. Blood (baixa o instalador oficial; leia antes: tools/install/install.sh no repo do Blood)
+sh tools/install-blood.sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+# 2. Clang (Ubuntu/Debian)
+sudo apt install clang lld
+
+# 3. wgpu-native v29, só para a GUI. O Blood não aceita headers fora dos caminhos do sistema,
+#    então copie para /usr/local:
+curl -LO https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
+unzip wgpu-linux-x86_64-release.zip -d wgpu
+sudo mkdir -p /usr/local/include/webgpu
+sudo cp wgpu/include/webgpu/* /usr/local/include/webgpu/
+sudo cp wgpu/lib/libwgpu_native.so /usr/local/lib/ && sudo ldconfig
+
+# 4. Compilar
+make            # bin/bloody-hell e bin/bloody-hell-gui
+make cli        # só a CLI (sem GPU)
+make install    # copia os dois para ~/.local/bin
 ```
 
-`make cli` builds only the CLI, which has no GUI or GPU dependency.
-
-## CLI
+## Rodar a GUI
 
 ```sh
-bloody-hell list bots|projects|agents|models|providers [--agent A] [--provider P] [--filter TEXT] [--json]
-bloody-hell set bots     --bot Kirito,Eva --provider alibaba --model glm-5.1 --dry-run --json
-bloody-hell set bots     --all --agent opencode2 --model alibaba/glm-5.1
-bloody-hell set projects --project web,api --agent opencode --model alibaba/glm-5.1
-bloody-hell launch --project web --prompt 'run the tests' --dry-run
+cd gui && blood run                 # compila e abre
+bin/bloody-hell-gui                 # binário de `make gui`
+bin/bloody-hell-gui --fixtures core/fixtures   # dados de exemplo, sempre em dry-run
 ```
 
-Names match case-insensitively on name or id. `--model default` / `--effort default` reset a value.
-`--no-validate` skips the catalog check. `--dry-run` prints the plan and the `orca` commands and changes nothing.
-`--fixtures DIR` reads recorded `orca ... --json` output (`bots.json`, `projects.json`, `repos.json`, `agents.json`,
-`models.json`) and is always read-only. `BLOODY_HELL_ORCA` overrides the `orca` program;
-`--state`/`BLOODY_HELL_STATE` overrides `~/.config/bloody-hell/state.json`.
+Opções: `--fixtures DIR`, `--state ARQUIVO`, `--groups ARQUIVO`.
 
-With `--json` every result has `"ok"`; failures print `{"ok":false,"error":{"code","message","exit"}}`.
+### Atalho no GNOME
 
-| exit | meaning |
+O diretório `packaging/` tem um lançador genérico, um `.desktop` de exemplo e o ícone:
+
+```sh
+install -Dm755 packaging/bloody-hell-gui ~/.local/bin/bloody-hell-gui
+install -Dm644 packaging/bloody-hell.svg ~/.local/share/icons/hicolor/scalable/apps/bloody-hell.svg
+install -Dm644 packaging/bloody-hell.desktop ~/.local/share/applications/bloody-hell.desktop
+# Edite Exec= no .desktop para o caminho absoluto do lançador (arquivos .desktop não expandem $HOME)
+# e defina BLOODY_HELL_DIR se o checkout não estiver em ~/bloody-hell.
+```
+
+O lançador roda `bin/bloody-hell-gui` se ele existir, senão `blood run` dentro de `gui/`. Se você usar
+`make install`, ele instala o binário com o mesmo nome em `~/.local/bin`; escolha um dos dois.
+
+### Uso da GUI
+
+- Colunas: bots, projetos, agente, provedor, modelo. Bots e projetos têm caixa de filtro própria; outra caixa
+  filtra provedores e modelos. Os filtros não diferenciam maiúsculas e buscam por trecho.
+- **Grupos:** painel com caixa de nome (cria, renomeia e filtra), listas de grupos de bots e de projetos
+  (Enter ou clique soma ou tira os membros da seleção) e botões: criar a partir da seleção, renomear, excluir,
+  adicionar/remover seleção, trocar tipo.
+- **Modo:** abre em modo **REAL** (Apply executa o `orca`). O selo no topo mostra `MODE: REAL` ou
+  `MODE: DRY-RUN`; o interruptor Dry-run alterna. Com `--fixtures` é sempre dry-run.
+- **Apply** fica desativado, com o motivo ao lado, até haver algo escolhido (agente, provedor, modelo ou
+  esforço) e algum bot ou projeto marcado.
+- O modelo é revalidado contra o agente de cada alvo. Uma linha avisa quantos alvos aceitam o modelo; um
+  modelo que nenhum aceita é descartado. O interruptor "Skip incompatible" aplica só os compatíveis.
+- Depois de aplicar, a saída mostra por bot: status, exit code, tempo e o que o `orca` confirmou, e um
+  resumo `N applied, M failed`. A lista de bots é relida.
+- Botões: Copy output, Copy error, Copy log path, Minimize, Close. O caminho do log aparece no rodapé.
+
+### Atalhos de teclado da GUI
+
+| Tecla | Ação |
+|---|---|
+| ↑ / ↓ | move o cursor `>` na lista com foco; no topo de uma lista, ↑ vai para a caixa de filtro dela |
+| ← / → | painel anterior / próximo |
+| Tab / Shift+Tab | próximo / anterior painel (circular), incluindo as caixas de texto |
+| Enter | marca/desmarca, escolhe ou aciona o item sob o cursor; numa caixa de texto, vai para a lista seguinte |
+| Ctrl+C | copia a saída (quando nenhuma caixa de texto tem seleção) |
+
+O painel com foco tem `[*]` no título. A linha de ações também é navegável: Dry-run, Preview, Apply, Reload,
+Copy output, Copy log path, Minimize, Close e Skip incompatible.
+
+## CLI para agentes
+
+```text
+bloody-hell [--json] [--fixtures DIR] [--state ARQ] [--groups ARQ] COMANDO
+
+list bots|projects|agents|models|providers [--agent A] [--provider P] [--filter TEXTO]
+set bots     (--bot N[,N].. | --group G.. | --all) [--agent A] [--provider P] [--model M] [--effort E]
+             [--dry-run] [--skip-incompatible] [--no-validate]
+set projects (--project N[,N].. | --group G.. | --all) [mesmas opções]
+launch (--project N | --group G) [--prompt TEXTO] [--dry-run]
+group list [--kind bots|projects]
+group show|create|delete NOME --kind K        (create aceita --member N[,N])
+group rename ANTIGO NOVO --kind K
+group add|remove NOME --kind K --member N[,N]
+log-path
+help
+```
+
+Exemplos:
+
+```sh
+bloody-hell --json list providers
+bloody-hell --json list models --agent kiro --filter auto
+bloody-hell set bots --bot Ana,Bia --provider alibaba --model glm-5.1 --dry-run --json
+bloody-hell set bots --group Time --agent kiro --provider kiro            # kiro/auto
+bloody-hell set bots --all --model deepseek/deepseek-chat --skip-incompatible
+bloody-hell group create Time --kind bots --member Ana,Bia
+bloody-hell launch --project web --prompt 'rode os testes' --dry-run
+```
+
+- Nomes não diferenciam maiúsculas e casam por nome ou id. Projetos também casam por caminho do checkout.
+- `--group` é repetível e soma-se a `--bot`/`--project`. Membros que não existem mais são ignorados com aviso
+  (e continuam no arquivo).
+- `--model default` / `--effort default` voltam ao padrão do agente.
+- `--dry-run` mostra o plano e os comandos `orca` sem mudar nada. `--fixtures DIR` lê saídas gravadas do
+  `orca` (`bots.json`, `projects.json`, `repos.json`, `agents.json`, `models.json`, `kiro-models.json`) e é
+  sempre somente leitura.
+- **Validação por agente:** cada alvo é checado contra o catálogo do seu agente antes de qualquer execução.
+  Se algum não aceitar o modelo, o lote inteiro é recusado (nada é aplicado) e a mensagem diz qual bot e qual
+  agente. `--skip-incompatible` aplica só os compatíveis e marca os outros como `skipped`.
+- **Resultado real:** uma ação só é `applied` com exit 0 **e** quando o JSON do `orca` mostra o agente/modelo
+  pedidos. Senão é `failed` (com o stderr), `diverged` (o orca respondeu outra coisa) ou `unverified` (exit 0
+  sem JSON legível).
+- Com `--json`, toda resposta tem `"ok"`; erros saem como `{"ok":false,"error":{"code","message","exit"}}`.
+
+| Código | Significado |
 |---|---|
 | 0 | ok |
-| 1 | orca or I/O failure (all actions failed) |
-| 2 | usage error |
-| 3 | bot, project or model not found; the whole batch is refused before anything runs |
-| 4 | some actions applied, some failed |
+| 1 | falha do orca ou de I/O (todas as ações falharam), arquivo de grupos corrompido |
+| 2 | uso errado (opção, nome de grupo vazio/duplicado, nada para aplicar, `--fixtures` sem `--dry-run`) |
+| 3 | bot, projeto, grupo ou modelo não encontrado/incompatível; o lote é recusado antes de rodar |
+| 4 | parte aplicada, parte falhou |
 
-## GUI
+## Variáveis de ambiente
 
-```sh
-bloody-hell-gui [--fixtures DIR] [--state FILE]
-```
+| Variável | Uso |
+|---|---|
+| `BLOODY_HELL_ORCA` | comando do `orca` (prioridade máxima) |
+| `ORCA_CLI_COMMAND` | comando do `orca` se a anterior não existir; pode ter argumentos separados por espaço |
+| `KIRO_CLI_COMMAND` | comando do `kiro-cli` |
+| `BLOODY_HELL_STATE` | arquivo de estado |
+| `BLOODY_HELL_LOG` | arquivo de log |
+| `BLOODY_HELL_GROUPS` | arquivo de grupos |
+| `XDG_CONFIG_HOME` | base do arquivo de grupos |
+| `XDG_STATE_HOME` | base do log |
+| `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP` | escolhem como minimizar (X11 + xdotool, ou GNOME/Wayland + ydotool) |
+| `YDOTOOL_SOCKET` | socket do `ydotoold`, se não estiver num local padrão |
 
-The filter box narrows the provider and model lists while you type (case-insensitive substring). Keyboard: Up/Down move the `>` cursor in the focused list, Left/Right or Tab/Shift+Tab change panel
-(`[*]` marks it), Enter toggles a bot or project, picks an agent, provider or model, or presses the
-action under the cursor. Tab reaches the filter box, which keeps taking text. Apply stays disabled (grey, with a "Apply disabled: ..." line saying what is missing) until an agent, provider, model or effort is chosen and at least one bot or project is ticked; Enter on it does nothing then. The GUI starts in REAL mode (Apply runs orca); the "Dry-run" switch turns it off, and a coloured badge at the top always says `MODE: REAL` or `MODE: DRY-RUN` (with `--fixtures` it is always dry-run).
-Choosing the kiro provider or agent preselects `kiro/auto`.
-The top bar and the action row have Minimize and Close. Close quits (`cmds.quit()`). `ui` has no minimize call, so Minimize
-works by session: X11 uses `xdotool`; GNOME on Wayland binds `<Super>h` for about half a second, presses it through
-`ydotool` (needs `ydotoold` and uinput access), then restores your original `minimize` binding; other sessions show a notice.
-Bots and projects each have their own filter box (substring, case-insensitive) next to the provider/model filter; all three are in the
-Tab/arrow order. "Copy output" (or Ctrl+C when no text box has a selection) copies the whole output box, "Copy error" only
-when it holds an error, "Copy log path" copies the log file path, which is also shown at the bottom.
+## Arquivos
 
-## What "applied" means
+| Arquivo | Padrão |
+|---|---|
+| Estado (escolhas aplicadas, modelo por projeto) | `~/.config/bloody-hell/state.json` |
+| Grupos (escrita atômica) | `$XDG_CONFIG_HOME/bloody-hell/groups.json`, senão `~/.config/bloody-hell/groups.json` |
+| Log | `$XDG_STATE_HOME/bloody-hell/gui.log`, senão `~/.local/state/bloody-hell/gui.log` |
 
-Each `orca bot set` runs to completion, one after the other. An action is `applied` only when orca exits 0 and the JSON it
-prints shows the agent and model that were asked for. A nonzero exit is `failed` (with orca's stderr as the reason), a success
-answer with another agent/model is `diverged` (counted as failed), and exit 0 without readable JSON is `unverified`. Every action is
-logged with its command, exit code, duration, what orca confirmed and the first 300 bytes of its output, followed by a summary
-(`N applied, M failed`). After a real run the GUI reloads `orca bot list` and flags any bot that shows a different agent.
+O log tem uma linha por evento: `timestamp NÍVEL mensagem`. Ele registra ações da GUI, cada comando `orca` com
+exit code, duração, confirmação e início da saída, falhas de clipboard e de minimizar, e resultados da CLI.
+Tokens, `--pairing-code`, `orca://pair...` e pares `key=`/`secret=`/`password=` são mascarados. Com
+256 KiB o arquivo vira `gui.log.1` e recomeça. `bloody-hell log-path` mostra o caminho.
 
-## Mixed agents in one batch
+## Limites conhecidos
 
-Every bot or project is checked against the model catalog of its own agent (`opencode2` and `hermes` use the `opencode`
-catalog, `kiro` its own) before anything runs. If some cannot take the model, the whole batch is refused with exit 3 and a message
-naming each one (`model `kiro/auto` fits 1 of 3 targets; cannot be applied to: bot `Alfa` (agent opencode2), ... Nothing was
-changed`). `--skip-incompatible` (GUI: the "Skip incompatible" switch) applies the compatible ones and reports the rest as
-`skipped` with the reason (`"skipped": N` in `--json`; `--dry-run` shows the same). `--agent X` overrides every target's agent.
-In the GUI the model is re-checked whenever the selection, agent or provider changes: a line under the actions says how many
-selected targets can take it, and a model that none can take is dropped with a notice.
+- O modelo de um bot não pode ser relido do Orca (`orca bot list` não mostra modelo); só a resposta do
+  `bot set` o confirma.
+- Agentes sem catálogo próprio (`opencode2`, `hermes`) são validados contra o catálogo do `opencode`; o host
+  do Orca faz a validação final.
+- Minimizar: a lib `ui` não tem API para isso. No GNOME/Wayland o botão liga o atalho `<Super>h` por meio
+  segundo, aperta via `ydotool` e restaura o atalho original. Em outros ambientes mostra um aviso.
+- Não há seleção de texto com o mouse na caixa de saída; use os botões de copiar ou Ctrl+C.
+- Os botões de grupo agem em um tipo por vez ("Switch kind"). Excluir grupo não pede confirmação.
+- Renomear um bot ou projeto no Orca faz os membros de grupo aparecerem como ausentes.
 
-## Groups
-
-Named groups of bots and of projects, stored in `$BLOODY_HELL_GROUPS`, else `$XDG_CONFIG_HOME/bloody-hell/groups.json`, else
-`~/.config/bloody-hell/groups.json` (written atomically; `--groups FILE` overrides). Names are unique per kind (case-insensitive),
-non-empty, at most 64 bytes. Bot members are stored by name (id also matches), project members by id (id, checkout path or name
-are accepted when adding). A member that no longer exists is ignored with a warning when a group is used and stays in the file.
-A corrupt file is never overwritten: commands fail with `groups_corrupt` (exit 1) until you fix it.
-
-```sh
-bloody-hell group list [--kind bots|projects] [--json]
-bloody-hell group create Team --kind bots --member Kirito,Eva [--dry-run]
-bloody-hell group show Team --kind bots           # also lists members that no longer exist
-bloody-hell group add|remove Team --kind bots --member Gama
-bloody-hell group rename Team Crew --kind bots
-bloody-hell group delete Crew --kind bots
-bloody-hell set bots --group Team --group Other --bot Eva --provider kiro      # groups + explicit names
-bloody-hell set projects --group Web --agent opencode --model alibaba/glm-5.1
-bloody-hell launch --group Web --prompt 'run tests'                            # the group must have one project
-```
-
-Unknown group: exit 3 (`no_such_group`); duplicate or empty name: exit 2. In the GUI the group panel sits under the lists:
-the name box (creates/renames, and filters the group lists while you type), the bot and project group lists (Enter or click
-adds the members to the selection, or removes them when all were ticked), and the buttons Create from selection, Rename, Delete,
-Add/Remove selection, and Switch kind (which kind the buttons act on; moving the cursor inside a group list also picks that
-list's kind). All of it is reachable with arrows, Tab and Enter.
-
-## Log
-
-Both programs append to `$BLOODY_HELL_LOG`, else `$XDG_STATE_HOME/bloody-hell/gui.log`, else `~/.local/state/bloody-hell/gui.log`
-(`bloody-hell log-path` prints it). Lines are `timestamp LEVEL message`: GUI actions, the plan lines with the `orca` commands and
-their errors, clipboard and minimize problems, CLI `set`/`launch` results and failures. Tokens, `--pairing-code`/`--token` values,
-`orca://pair` codes and `key=`/`secret=`/`password=` pairs are redacted. At 256 KiB the file is copied to `gui.log.1` and restarted.
-When the log holds an error, a "Copy error" button copies the full log text with wl-copy, xclip or xsel (first found on PATH); without any, a short notice says so. With it on, Apply only prints the plan.
-
-## Tests
+## Testes
 
 ```sh
-blood test          # unit tests (core and gui)
-make e2e            # tests/cli.sh: CLI against fixtures and tests/fake-orca; never touches real Orca
+blood test                  # testes unitários (core e gui)
+make e2e                    # tests/cli.sh: CLI contra fixtures e um orca falso (tests/fake-orca)
 blood check && blood lint
 ```
 
-## Limits
+Os testes nunca chamam o Orca real: usam `core/fixtures` e `tests/fake-orca`, que simula `bot set`/`bot list`
+com um arquivo de estado temporário.
 
-- A bot's current model is unknown until it is set through this tool (Orca CLI limitation).
-- Orca refuses `--model` at launch for `opencode2`, `hermes` and `kiro`; bot defaults may still be accepted by `orca bot set`.
-- The GUI has no text input yet (effort is not editable there) and was only smoke-tested: it opens and runs, logic is unit-tested.
+## Status
+
+O Blood é **pré-alpha** (sem compatibilidade garantida antes da 1.0); este projeto acompanha a versão 0.0.25 e
+pode quebrar com atualizações do compilador ou da lib `ui`.
+
+## Licença
+
+[MIT](LICENSE) © 2026 Evandro Junior

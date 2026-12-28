@@ -1,0 +1,12 @@
+#!/bin/sh
+# Generic launcher for the bloody-hell GUI. Install it as ~/.local/bin/bloody-hell-gui.
+#   BLOODY_HELL_DIR  checkout of this repository (default: $HOME/bloody-hell)
+#   BLOODY_HELL_ORCA orca command to use (default: orca on PATH, or $ORCA_CLI_COMMAND)
+# Runs the built binary when it exists, else builds and runs the gui package with `blood run`.
+export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+dir="${BLOODY_HELL_DIR:-$HOME/bloody-hell}"
+if [ -x "$dir/bin/bloody-hell-gui" ]; then
+  exec "$dir/bin/bloody-hell-gui" "$@"
+fi
+cd "$dir/gui" || { echo "bloody-hell: set BLOODY_HELL_DIR to your checkout (now: $dir)" >&2; exit 1; }
+exec blood run -- "$@"

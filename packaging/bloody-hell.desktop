@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Bloody Hell
+Comment=Selecionar modelos e provedores de bots e projetos do Orca
+# Replace with the absolute path of the installed launcher (e.g. /home/<you>/.local/bin/bloody-hell-gui);
+# desktop files do not expand $HOME.
+Exec=$HOME/.local/bin/bloody-hell-gui
+Terminal=false
+Categories=Development;
+Icon=bloody-hell
