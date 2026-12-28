@@ -17,6 +17,8 @@ pub enum Msg {
     Apply,
     Reload,
     CopyError,
+    Minimize,
+    Close,
 }
 
 /// Window state. `agent` is 0 for "leave as is", else index + 1 into the agent list. `provider`
@@ -153,7 +155,11 @@ fn draw(s: Gui, mut v: ui.View<Msg>) {
     let fp = s.panel
     v.col("root", ui.Box { gap: 10.0, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
         bind_nav(mut v)
-        ui.kit.section_heading(mut v, "title", "bloody-hell: batch model and provider selection for Orca", theme)
+        v.row("titlebar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.section_heading(mut v, "title", "bloody-hell: batch model and provider selection for Orca", theme)
+            ui.kit.button(mut v, "minimize", "Minimize", ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, theme, Msg.Minimize)
+            ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle { size: .Sm, kind: .Danger }, theme, Msg.Close)
+        }
         ui.kit.field(mut v, "filter", mark_heading(fp, PANEL_FILTER, "Filter providers and models"), s.filter, theme, { move c => Msg.Filter { change: c } })
         v.row("cols", ui.Box { gap: 12.0, h: .Fill }) { mut v =>
             v.col("bots", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
@@ -333,6 +339,8 @@ fn on(mut s: Gui, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process
         Msg.Preview => run_plan(mut s, false),
         Msg.Apply => run_plan(mut s, true),
         Msg.Reload => reload(mut s),
+        Msg.Minimize => s.notice = minimize_window(),
+        Msg.Close => cmds.quit(),
         Msg.CopyError => s.notice = copy_text(error_text(s.log)),
     }
 }

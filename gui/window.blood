@@ -1,0 +1,32 @@
+namespace bloody_hell_gui
+
+pub const MINIMIZE_UNSUPPORTED: str = "minimize: not available on a Wayland window (ui has no minimize API); use the title bar"
+
+/// Shell command that minimizes the focused window, or `""` when this session cannot do it.
+/// Blood's `ui` exposes only `cmds.quit()` and `cmds.fullscreen()`, so minimizing works only on X11
+/// (or XWayland) with `xdotool`, where the focused window is ours because the button was just clicked.
+pub fn minimize_command(session_type: str, available: Vec<str>) -> str {
+    if session_type == "x11" && available.contains("xdotool") { return "xdotool getactivewindow windowminimize" }
+    ""
+}
+
+/// Minimizes the window if possible; returns a short notice (`""` on success).
+pub fn minimize_window() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let session = std.sys.Env.var("XDG_SESSION_TYPE") ?? ""
+    let path = std.sys.Env.var("PATH") ?? ""
+    let have: Vec<str> = []
+    for dir in path.split(":") {
+        if dir == "" { continue }
+        let found = try { std.sys.Fs.exists(std.path.join(dir, "xdotool"))? } catch { std.sys.IoError { .. } => false }
+        if found { have.push("xdotool") }
+    }
+    let cmd = minimize_command(session, have)
+    if cmd == "" { return MINIMIZE_UNSUPPORTED }
+    try {
+        let _ = std.sys.Process.run(std.sys.argv_command(["sh", "-c", "$cmd >/dev/null 2>&1"]))?
+        ""
+    } catch {
+        std.sys.Nonzero { .. } => "minimize failed",
+        std.sys.IoError { .. } => "minimize failed",
+    }
+}

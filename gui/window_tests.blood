@@ -1,0 +1,16 @@
+namespace bloody_hell_gui
+
+test "minimize needs X11 and xdotool" {
+    assert minimize_command("x11", ["xdotool"]) == "xdotool getactivewindow windowminimize"
+    assert minimize_command("x11", []) == ""
+    assert minimize_command("wayland", ["xdotool"]) == ""
+    assert minimize_command("", ["xdotool"]) == ""
+}
+
+test "minimize_window reports the limit on an empty environment" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Empty } {
+            assert minimize_window() == MINIMIZE_UNSUPPORTED
+        }
+    }
+}
